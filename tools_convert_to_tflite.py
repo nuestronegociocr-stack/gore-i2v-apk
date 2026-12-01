@@ -206,13 +206,63 @@ def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
     )]
     with open(fp32_path, "rb") as f:
         raw = f.read()
-    q = tr.quantize_model(raw, rules)
+    op_sets = [
+        ("CONV_2D+DEPTHWISE+FC+CONV_2D_TRANSPOSE", rules),
+        ("CONV_2D+FC", [{**base, "operation": op} for op in (
+            TFLOperationName.CONV_2D, TFLOperationName.FULLY_CONNECTED)]),
+        ("FC", [{**base, "operation": TFLOperationName.FULLY_CONNECTED}]),
+        ("CONV_2D", [{**base, "operation": TFLOperationName.CONV_2D}]),
+    ]
+    q = None
+    used = None
+    for name, rs in op_sets:
+        try:
+            q = tr.quantize_model(raw, rs)
+            used = name
+            break
+        except ValueError as e:
+            log(f"  [{kind}] reglas {name}: {str(e)[:110]}")
+            _diagnose_tensor(raw, str(e))
+    if q is None:
+        raise RuntimeError(f"cuantización imposible para {kind} con cualquier conjunto de reglas")
+    log(f"Cuantización aplicada con reglas: {used}")
     del raw
     import gc
     gc.collect()
     with open(out_path, "wb") as f:
         f.write(bytes(q))
     log(f"TFLite INT8 en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
+
+
+def _diagnose_tensor(raw: bytes, err: str) -> None:
+    """Registra forma/dtype/ops consumidoras del tensor citado en el error."""
+    import re as _re
+    m = _re.search(r"tensor: (\S+)", err)
+    if not m:
+        return
+    name = m.group(1)
+    import tempfile, os as _os
+    p = _os.path.join(tempfile.gettempdir(), "diag.tflite")
+    with open(p, "wb") as f:
+        f.write(raw)
+    try:
+        import ai_edge_litert.interpreter as itp
+        interp = itp.Interpreter(model_path=p)
+        interp.allocate_tensors()
+        for t in interp.get_tensor_details():
+            if t.get("name") == name:
+                log(f"  [diag] {name}: shape={tuple(t['shape'])} dtype={t['dtype']}")
+        try:
+            ops = interp._get_ops_details()
+            cons = [o for o in ops if name in [str(x) for x in o.get("inputs", [])]]
+            for o in cons[:6]:
+                log(f"  [diag] op {o.get('op_name')} inputs={o.get('inputs')} outputs={o.get('outputs')}")
+        except Exception:
+            pass
+    except Exception as e:
+        log(f"  [diag] no se pudo inspeccionar: {e}")
+    finally:
+        _os.remove(p)
 
 
 def convert_denoiser(unet, out_path: str, quant: str, phase: str = "all") -> None:
