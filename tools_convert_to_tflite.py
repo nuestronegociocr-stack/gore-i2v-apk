@@ -143,40 +143,45 @@ def build_unet_motion(ckpt: str):
     return unet
 
 
-def _quantize_raw(raw: bytes, out_path: str, kind: str, quant: str) -> None:
-    """ai-edge-quantizer: pesos INT8 simétricos por canal (MIN_MAX) +
-    activaciones dinámicas INTEGER (INT16 en w8a16, INT8 en w8a8)."""
-    from litert_torch.quantize import translate_recipe as tr
+def _int8_recipe():
+    """Receta soportada por litert-torch 0.10.0 (supported_schemes):
+    pesos INT8 simétricos por canal (MIN_MAX, DYNAMIC_RANGE), activaciones FP32.
+    (INT16 de activación NO existe en 0.10.0: Dtype = FP16/FP32/INT4/INT8.)"""
     from litert_torch.generative.quantize import quant_recipe as qr
     from litert_torch.generative.quantize import quant_attrs as qa
 
-    act = qa.Dtype.INT16 if (quant == "w8a16" and hasattr(qa.Dtype, "INT16")) else qa.Dtype.INT8
-    rec = qr.GenerativeQuantRecipe(default=qr.LayerQuantRecipe(
-        activation_dtype=act,
+    return qr.GenerativeQuantRecipe(default=qr.LayerQuantRecipe(
+        activation_dtype=qa.Dtype.FP32,
         weight_dtype=qa.Dtype.INT8,
         mode=qa.Mode.DYNAMIC_RANGE,
         algorithm=qa.Algorithm.MIN_MAX,
         granularity=qa.Granularity.CHANNELWISE))
-    log(f"Cuantizando {kind} → {quant.upper()} (INT8 por canal, MIN_MAX) ...")
-    q = tr.quantize_model(raw, tr.translate_to_ai_edge_recipe(rec))
-    del raw
-    with open(out_path, "wb") as f:
-        f.write(bytes(q))
-    log(f"TFLite {quant.upper()} en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 
 def litert_convert_quant(module, sample_args, out_path: str, kind: str, quant: str) -> None:
     """
-    Torch → LiteRT con formas EXACTAS de torch (sin transposiciones) y
-    cuantización real. Validado end-to-end en sandbox (litert-torch 0.10.0).
+    Torch → LiteRT INT8 en UNA sola pasada, con:
+      · quant_config=generative_recipe → pesos INT8 DURANTE la conversión
+        (el flatbuffer nunca se serializa en fp32 → evita el límite de 2 GB
+        y el OOM de serializar 3.4 GB);
+      · lightweight_conversion=True → constantes lazy (perfil de RAM bajo);
+      · enable_x64=True → timestep int64 intacto (contrato de tensores).
+    Validado end-to-end en sandbox (litert-torch 0.10.0).
     """
     import litert_torch as lt
+    from litert_torch.quantize.quant_config import QuantConfig
 
-    log(f"Convirtiendo {kind}: Torch → LiteRT ...")
-    edge = lt.convert(module, sample_args, enable_x64=True)  # timestep int64 intacto
-    raw = edge.model_content()
+    log(f"Convirtiendo {kind} → LiteRT INT8 (cuantización inline + lightweight): "
+        f"pesos INT8 por canal, activaciones FP32 ...")
+    edge = lt.convert(module, sample_args,
+                      quant_config=QuantConfig(generative_recipe=_int8_recipe()),
+                      enable_x64=True,
+                      lightweight_conversion=True)
+    data = bytes(edge.model_content())
     del module, edge
-    _quantize_raw(raw, out_path, kind, quant)
+    with open(out_path, "wb") as f:
+        f.write(data)
+    log(f"TFLite INT8 ({quant}) en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 
 def convert_denoiser(unet, out_path: str, quant: str) -> None:
@@ -201,15 +206,8 @@ def convert_denoiser(unet, out_path: str, quant: str) -> None:
     wrap = DenWrap(unet)
     wrap.float()  # todo fp32: LiteRT exige tipos compatibles en normas
     #            (el timestep embedding se computa en fp32 internamente)
-    import litert_torch as lt
-    edge = lt.convert(wrap.eval(), (sample, timestep, ehs), enable_x64=True)
-    raw = edge.model_content()
-    # ★ Dieta de memoria: soltar el UNet (3.4 GB) antes de cuantizar —
-    #   cuantizar un flatbuffer de ~1.8 GB pide ~3 copias simultáneas.
-    del wrap, unet, edge
-    import gc
-    gc.collect()
-    _quantize_raw(raw, out_path, "denoiser", quant)
+    litert_convert_quant(wrap.eval(), (sample, timestep, ehs),
+                         out_path, "denoiser", quant)
 
 
 def convert_vae(out_dir: str, quant: str, stages=("vae-enc", "vae-dec")) -> None:
