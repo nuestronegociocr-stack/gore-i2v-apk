@@ -193,7 +193,10 @@ def convert_denoiser(unet, out_path: str, quant: str) -> None:
     sample = torch.randn(*qm.LATENT_VIDEO_SHAPE)
     timestep = torch.tensor([500], dtype=torch.int64)
     ehs = torch.randn(1, 77, 768)
-    litert_convert_quant(DenWrap(unet).eval(), (sample, timestep, ehs),
+    wrap = DenWrap(unet)
+    wrap.float()  # todo fp32: LiteRT exige tipos compatibles en normas
+    #            (el timestep embedding se computa en fp32 internamente)
+    litert_convert_quant(wrap.eval(), (sample, timestep, ehs),
                          out_path, "denoiser", quant)
 
 
