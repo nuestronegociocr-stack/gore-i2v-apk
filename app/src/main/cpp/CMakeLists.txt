@@ -30,7 +30,7 @@ find_library(android-lib android)
 
 # --- TensorFlow Lite (AAR oficial, descargado por el script) ---
 set(TFLITE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tflite)
-set(TFLITE_JNI_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../../jniLibs/${ANDROID_ABI}/libtensorflowlite_jni.so)
+set(TFLITE_JNI_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libtensorflowlite_jni.so)
 get_filename_component(TFLITE_JNI_LIB "${TFLITE_JNI_LIB}" ABSOLUTE)
 
 # Auto-recuperación: si faltan headers o el .so, ejecuta el script de descarga.
