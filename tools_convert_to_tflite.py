@@ -158,34 +158,47 @@ def _int8_recipe():
         granularity=qa.Granularity.CHANNELWISE))
 
 
-def litert_convert_quant(module, sample_args, out_path: str, kind: str, quant: str) -> None:
+def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
     """
-    Torch → LiteRT INT8 en UNA sola pasada, con:
-      · quant_config=generative_recipe → pesos INT8 DURANTE la conversión
-        (el flatbuffer nunca se serializa en fp32 → evita el límite de 2 GB
-        y el OOM de serializar 3.4 GB);
-      · lightweight_conversion=True → constantes lazy (perfil de RAM bajo);
-      · enable_x64=True → timestep int64 intacto (contrato de tensores).
-    Validado end-to-end en sandbox (litert-torch 0.10.0).
+    Fase EXPORT (proceso con torch): Torch → LiteRT fp32 a DISCO.
+      · lightweight_conversion=True → constantes lazy (RAM baja)
+      · delete_in_memory_params=True → suelta los pesos durante la conversión
+      · output_file_path= → FileExporter (ESCRIBE A DISCO, sin to_bytes()
+        del módulo completo → evita el OOM/2GB al materializar 3.4 GB)
     """
     import litert_torch as lt
-    from litert_torch.quantize.quant_config import QuantConfig
 
-    log(f"Convirtiendo {kind} → LiteRT INT8 (cuantización inline + lightweight): "
-        f"pesos INT8 por canal, activaciones FP32 ...")
-    edge = lt.convert(module, sample_args,
-                      quant_config=QuantConfig(generative_recipe=_int8_recipe()),
-                      enable_x64=True,
-                      lightweight_conversion=True)
-    data = bytes(edge.model_content())
-    del module, edge
+    log(f"Exportando {kind} → LiteRT fp32 (lightweight, a disco) ...")
+    lt.convert(module, sample_args,
+               enable_x64=True,
+               lightweight_conversion=True,
+               delete_in_memory_params=True,
+               output_file_path=out_path)
+    log(f"LiteRT fp32 en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
+
+
+def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
+    """
+    Fase QUANTIZE (proceso SIN torch): ai-edge-quantizer sobre el flatbuffer
+    de disco → pesos INT8 simétricos por canal. Pico de RAM = bytes del
+    flatbuffer + cuantizador (sin los 3.4 GB del modelo torch).
+    """
+    from litert_torch.quantize import translate_recipe as tr
+
+    log(f"Cuantizando {kind} → INT8 ({quant}: pesos INT8 por canal, MIN_MAX) ...")
+    with open(fp32_path, "rb") as f:
+        raw = f.read()
+    q = tr.quantize_model(raw, tr.translate_to_ai_edge_recipe(_int8_recipe()))
+    del raw
+    import gc
+    gc.collect()
     with open(out_path, "wb") as f:
-        f.write(data)
-    log(f"TFLite INT8 ({quant}) en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
+        f.write(bytes(q))
+    log(f"TFLite INT8 en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 
-def convert_denoiser(unet, out_path: str, quant: str) -> None:
-    """UNetMotionModel → gore_denoiser_w8a16.tflite. IO fp32 (contrato), internos fp16."""
+def convert_denoiser(unet, out_path: str, quant: str, phase: str = "all") -> None:
+    """UNetMotionModel → denoiser INT8. phase: export (a disco fp32) | quantize | all."""
     import torch
 
     class DenWrap(torch.nn.Module):
@@ -199,6 +212,9 @@ def convert_denoiser(unet, out_path: str, quant: str) -> None:
             out = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             return out.float()
 
+    if phase == "quantize":
+        quantize_int8(out_path + ".fp32", out_path, "denoiser", quant)
+        return
     log("Preparando denoiser (latente video 1,4,16,64,64) ...")
     sample = torch.randn(*qm.LATENT_VIDEO_SHAPE)
     timestep = torch.tensor([500], dtype=torch.int64)
@@ -206,20 +222,17 @@ def convert_denoiser(unet, out_path: str, quant: str) -> None:
     wrap = DenWrap(unet)
     wrap.float()  # todo fp32: LiteRT exige tipos compatibles en normas
     #            (el timestep embedding se computa en fp32 internamente)
-    litert_convert_quant(wrap.eval(), (sample, timestep, ehs),
-                         out_path, "denoiser", quant)
+    litert_export_fp32(wrap.eval(), (sample, timestep, ehs),
+                       out_path + ".fp32", "denoiser")
+    if phase == "all":
+        quantize_int8(out_path + ".fp32", out_path, "denoiser", quant)
 
 
-def convert_vae(out_dir: str, quant: str, stages=("vae-enc", "vae-dec")) -> None:
-    """VAE SD1.5 → gore_vae_enc/dec_w8a16.tflite (subgrafos reales)."""
+def convert_vae(out_dir: str, quant: str, stages=("vae-enc", "vae-dec"), phase: str = "all") -> None:
+    """VAE SD1.5 → vae_enc/dec INT8. phase: export | quantize | all."""
     import torch
     import safetensors.torch  # noqa: F401 — diffusers 0.27 usa safetensors.torch sin importarlo
     from diffusers import AutoencoderKL
-
-    log("Cargando VAE SD1.5 ...")
-    vae = hf_load_retry(AutoencoderKL.from_pretrained, SD15_REPO,
-                        subfolder="vae", torch_dtype=torch.float32)
-    vae.eval()
 
     class EncWrap(torch.nn.Module):
         def __init__(self, v):
@@ -237,25 +250,44 @@ def convert_vae(out_dir: str, quant: str, stages=("vae-enc", "vae-dec")) -> None
         def forward(self, z):
             return self.v.decode(z / self.v.config.scaling_factor).sample
 
+    if phase == "quantize":
+        for stage in stages:
+            quantize_int8(os.path.join(out_dir, STAGES[stage]) + ".fp32",
+                          os.path.join(out_dir, STAGES[stage]), f"vae-{stage}", quant)
+        return
+
+    log("Cargando VAE SD1.5 ...")
+    vae = hf_load_retry(AutoencoderKL.from_pretrained, SD15_REPO,
+                        subfolder="vae", torch_dtype=torch.float32)
+    vae.eval()
+
     if "vae-enc" in stages:
         log("VAE-Encoder: (1,3,512,512) → (1,4,64,64) ...")
-        litert_convert_quant(EncWrap(vae).eval(), (torch.randn(*qm.IMG_SHAPE),),
-                             os.path.join(out_dir, STAGES["vae-enc"]), "vae-enc", quant)
+        litert_export_fp32(EncWrap(vae).eval(), (torch.randn(*qm.IMG_SHAPE),),
+                           os.path.join(out_dir, STAGES["vae-enc"]) + ".fp32", "vae-enc")
+        if phase == "all":
+            quantize_int8(os.path.join(out_dir, STAGES["vae-enc"]) + ".fp32",
+                          os.path.join(out_dir, STAGES["vae-enc"]), "vae-enc", quant)
     if "vae-dec" in stages:
         log("VAE-Decoder: (1,4,64,64) → (1,3,512,512) ...")
-        litert_convert_quant(DecWrap(vae).eval(), (torch.randn(*qm.LATENT_FRAME_SHAPE),),
-                             os.path.join(out_dir, STAGES["vae-dec"]), "vae-dec", quant)
+        litert_export_fp32(DecWrap(vae).eval(), (torch.randn(*qm.LATENT_FRAME_SHAPE),),
+                           os.path.join(out_dir, STAGES["vae-dec"]) + ".fp32", "vae-dec")
+        if phase == "all":
+            quantize_int8(os.path.join(out_dir, STAGES["vae-dec"]) + ".fp32",
+                          os.path.join(out_dir, STAGES["vae-dec"]), "vae-dec", quant)
 
 
-# quantize_w8a16 eliminada: la cuantización vive en litert_convert_quant
-# (ai-edge-quantizer, pesos INT8 por canal + activaciones INTEGER).
+# La cuantización vive en quantize_int8 (ai-edge-quantizer, pesos INT8 por canal),
+# ejecutada como fase separada para no convivir con los 3.4 GB del modelo torch.
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="AnimateDiff-Lightning + VAE → TFLite W8A16/W8A8")
+    ap = argparse.ArgumentParser(description="AnimateDiff-Lightning + VAE → TFLite INT8")
     ap.add_argument("--stage", choices=["all", *STAGES.keys()], default="all")
+    ap.add_argument("--phase", choices=["all", "export", "quantize"], default="all",
+                    help="export: torch→LiteRT fp32 a disco | quantize: INT8 sin torch | all")
     ap.add_argument("--quant", choices=["w8a16", "w8a8"], default="w8a16",
-                    help="W8A16 (INT8/INT16, por defecto) o W8A8")
+                    help="Perfil del contrato (internamente: pesos INT8 por canal)")
     ap.add_argument("--out-dir", "--out", dest="out_dir", default="models")
     ap.add_argument("--cache", default=os.path.expanduser("~/.cache/gore-i2v"))
     ap.add_argument("--dry-run", action="store_true",
@@ -267,15 +299,28 @@ def main() -> int:
 
     os.makedirs(args.cache, exist_ok=True)
     os.makedirs(args.out_dir, exist_ok=True)
+
+    if args.phase == "quantize":
+        # Proceso sin torch (solo ai-edge-quantizer): RAM = flatbuffer + cuantizador.
+        if args.stage in ("all", "denoiser"):
+            convert_denoiser(None, os.path.join(args.out_dir, STAGES["denoiser"]), args.quant, phase="quantize")
+        if args.stage in ("all", "vae-enc", "vae-dec"):
+            convert_vae(args.out_dir, args.quant,
+                        stages=tuple(s for s in ("vae-enc", "vae-dec")
+                                     if args.stage in ("all", s)), phase="quantize")
+        log("Cuantización INT8 completada.")
+        return 0
+
     ckpt = download_checkpoint(args.cache)
 
     if args.stage in ("all", "denoiser"):
-        convert_denoiser(build_unet_motion(ckpt), os.path.join(args.out_dir, STAGES["denoiser"]), args.quant)
+        convert_denoiser(build_unet_motion(ckpt), os.path.join(args.out_dir, STAGES["denoiser"]),
+                         args.quant, phase=args.phase)
 
     if args.stage in ("all", "vae-enc", "vae-dec"):
         convert_vae(args.out_dir, args.quant,
                     stages=tuple(s for s in ("vae-enc", "vae-dec")
-                                 if args.stage in ("all", s)))
+                                 if args.stage in ("all", s)), phase=args.phase)
 
     log("Conversión completada. Valida con: python3 bench_npu.py --simulate")
     return 0
