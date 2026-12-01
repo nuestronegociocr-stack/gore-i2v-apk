@@ -212,16 +212,12 @@ def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
     import litert_torch as lt
 
     log(f"Exportando {kind} → LiteRT fp32 (lightweight + V2, a disco) ...")
-    _restore = _preserve_norm_composites()
-    try:
-        lt.convert(module, sample_args,
-                   enable_x64=True,
-                   use_v2=True,               # pipeline C++: escribe el .tflite
-                   lightweight_conversion=True,  # directo a output_file_path
-                   delete_in_memory_params=True,  # sin materializar bytes ni
-                   output_file_path=out_path)     # to_bytes() → sin OOM/2GB
-    finally:
-        _restore()
+    lt.convert(module, sample_args,
+               enable_x64=True,
+               use_v2=True,               # pipeline C++: escribe el .tflite
+               lightweight_conversion=True,  # directo a output_file_path
+               delete_in_memory_params=True,  # sin materializar bytes ni
+               output_file_path=out_path)     # to_bytes() → sin OOM/2GB
     log(f"LiteRT fp32 en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 
@@ -315,6 +311,37 @@ def _diagnose_tensor(raw: bytes, err: str) -> None:
 def convert_denoiser(unet, out_path: str, quant: str, phase: str = "all") -> None:
     """UNetMotionModel → denoiser INT8. phase: export (a disco fp32) | quantize | all."""
     import torch
+
+    class SafeLayerNorm(torch.nn.Module):
+        """LayerNorm manual con ejes LITERALES: la descomposición de
+        aten.layer_norm produce tf.Mean con ejes no constantes que el
+        convertidor emite como CUSTOM OP; con mean(dim=-1) literal, tf.Mean
+        tiene ejes constantes y legaliza a tfl.REDUCE_MEAN (como en los VAEs)."""
+
+        def __init__(self, ln):
+            super().__init__()
+            self.eps = ln.eps
+            if ln.weight is not None:
+                self.register_buffer("weight", ln.weight.detach().clone())
+            if ln.bias is not None:
+                self.register_buffer("bias", ln.bias.detach().clone())
+
+        def forward(self, x):
+            mean = x.mean(dim=-1, keepdim=True)
+            diff = x - mean
+            var = (diff * diff).mean(dim=-1, keepdim=True)
+            y = diff * torch.rsqrt(var + self.eps)
+            if hasattr(self, "weight"):
+                y = y * self.weight
+            if hasattr(self, "bias"):
+                y = y + self.bias
+            return y
+
+    for name, mod in list(unet.named_modules()):
+        if isinstance(mod, torch.nn.LayerNorm):
+            parent = unet.get_submodule(name.rsplit(".", 1)[0]) if "." in name else unet
+            setattr(parent, name.rsplit(".", 1)[-1], SafeLayerNorm(mod))
+    log("  [normas] LayerNorm → implementación manual (ejes literales)")
 
     class DenWrap(torch.nn.Module):
         def __init__(self, u):
