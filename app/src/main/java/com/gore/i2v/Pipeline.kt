@@ -94,7 +94,7 @@ class Pipeline(
         onProgress("vae-encode", 0.05f)
         val tEnc = System.currentTimeMillis()
         val vaeEnc = I2VEngine.create(File(modelsDir, "vae_encoder.tflite").absolutePath)
-            ?: run { mark("vae_encoder", tEnc, 0, 0, "", false, "load"); error("No se pudo cargar vae_encoder.tflite") }
+            ?: run { mark("vae_encoder", tEnc, 0, 0, "", false, "load"); error("No se pudo cargar vae_encoder.tflite — ${I2VEngine.lastError ?: "?"}") }
         val encBackend = vaeEnc.backend.name
         val latent0 = FloatArray(LATENT_FRAME)
         val imgTensor = preprocess(image)
@@ -119,7 +119,7 @@ class Pipeline(
         onProgress("denoise", 0.20f)
         val tDnLoad = System.currentTimeMillis()
         val denoiser = I2VEngine.create(File(modelsDir, "denoiser_2step.tflite").absolutePath)
-            ?: run { mark("load_denoiser", tDnLoad, 0, 0, "", false, "load"); error("No se pudo cargar denoiser_2step.tflite") }
+            ?: run { mark("load_denoiser", tDnLoad, 0, 0, "", false, "load"); error("No se pudo cargar denoiser_2step.tflite — ${I2VEngine.lastError ?: "?"}") }
         mark("load_denoiser", tDnLoad, 0, 0, denoiser.backend.name, true, "carga/mmap del modelo de 2.3 GB")
         var backend = denoiser.backend
         repeat(DENOISE_STEPS) { step ->
@@ -163,7 +163,7 @@ class Pipeline(
         onProgress("vae-decode", 0.55f)
         val tDec = System.currentTimeMillis()
         val vaeDec = I2VEngine.create(File(modelsDir, "vae_decoder.tflite").absolutePath)
-            ?: run { mark("vae_decode_encode", tDec, 0, 0, "", false, "load"); error("No se pudo cargar vae_decoder.tflite") }
+            ?: run { mark("vae_decode_encode", tDec, 0, 0, "", false, "load"); error("No se pudo cargar vae_decoder.tflite — ${I2VEngine.lastError ?: "?"}") }
         val decBackend = vaeDec.backend.name
         val outFile = File(modelsDir, "gore_i2v_output.mp4")
         val encoder = H264Encoder(outFile, image.width, image.height, fps)

@@ -77,6 +77,10 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
          * Crea y carga el motor. Devuelve null si el modelo no se pudo mapear
          * o el grafo no se pudo compilar (el error queda en Logcat, tag GoreI2V).
          */
+        /** Último error de carga, en texto legible (para UI + telemetría). */
+        @Volatile
+        var lastError: String? = null
+
         fun create(
             modelPath: String,
             backend: Backend = Backend.NPU_NNAPI,
@@ -93,10 +97,29 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
                     allowFp16,
                 )
             } catch (t: Throwable) {
-                Log.e("GoreI2V", "nativeCreate falló para $modelPath", t)
-                0L
+                lastError = "JNI: ${t.message ?: t.javaClass.simpleName}"
+                Log.e("GoreI2V", "nativeCreate lanzó para $modelPath", t)
+                -3L
             }
-            return if (handle != 0L) I2VEngine(handle) else null
+            return when {
+                handle > 0L -> {
+                    lastError = null
+                    I2VEngine(handle)
+                }
+                handle == -1L -> {
+                    lastError = "no se pudo abrir/parsear el .tflite " +
+                        "(¿archivo corrupto o formato incompatible con TFLite 2.16?)"
+                    null
+                }
+                handle == -2L -> {
+                    lastError = "AllocateTensors falló (op no soportada o sin memoria)"
+                    null
+                }
+                else -> {
+                    if (lastError == null) lastError = "error desconocido del motor nativo"
+                    null
+                }
+            }
         }
 
         private external fun nativeCreate(modelPath: String, backend: Int, threads: Int, allowFp16: Boolean): Long

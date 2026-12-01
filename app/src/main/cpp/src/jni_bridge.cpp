@@ -50,16 +50,20 @@ Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
   env->ReleaseStringUTFChars(model_path, path);
 
   auto* handle = new NativeHandle(cfg);
-  if (handle->engine.Load() != gore::i2v::EngineError::kOk) {
+  const auto err = handle->engine.Load();
+  if (err != gore::i2v::EngineError::kOk) {
     delete handle;
-    return 0;
+    // Códigos negativos para diagnóstico desde Kotlin:
+    //   -1 = error de E/S o formato del .tflite
+    //   -2 = AllocateTensors falló (op no soportada / sin memoria)
+    return (err == gore::i2v::EngineError::kModelIoError) ? -1 : -2;
   }
   // Pools dimensionados según el grafo: 2 buffers de E/S (ping-pong entre
   // pasos de difusión), reutilizados en los 16 frames.
   if (!handle->input_pool.Init(handle->engine.InputBytes(), 2) ||
       !handle->output_pool.Init(handle->engine.OutputBytes(), 2)) {
     delete handle;
-    return 0;
+    return -2;
   }
   return ToHandle(handle);
 }
@@ -117,4 +121,41 @@ JNIEXPORT jint JNICALL Java_com_gore_i2v_I2VEngine_nativeBackend(
                                                                            : 1;
 }
 
+// Registro explícito de los métodos nativos en JNI_OnLoad.
+//
+// POR QUÉ: los `external fun` de Kotlin viven en `I2VEngine.Companion`, y la
+// JVM resuelve el símbolo con el nombre mangleado
+// `Java_com_gore_i2v_I2VEngine_00024Companion_nativeCreate`, que NUNCA
+// coincidirá con los nombres exportados de arriba. RegisterNatives ancla las
+// funciones por puntero y elimina esa clase de fallo silencioso
+// (UnsatisfiedLinkError en el primer uso).
+static const JNINativeMethod kMethods[] = {
+    {"nativeCreate", "(Ljava/lang/String;IIZ)J",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeCreate)},
+    {"nativeDestroy", "(J)V",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeDestroy)},
+    {"nativeInvoke", "(J[F[F[J)I",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeInvoke)},
+    {"nativeBackend", "(J)I",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeBackend)},
+};
+
 }  // extern "C"
+
+// Fuera de extern "C" para que JNI_OnLoad lleve el nombre C correcto igualmente
+// (las funciones JNIEXPORT de arriba siguen en extern "C").
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+    return JNI_ERR;
+  }
+  jclass companion = env->FindClass("com/gore/i2v/I2VEngine$Companion");
+  if (companion == nullptr) {
+    return JNI_ERR;
+  }
+  if (env->RegisterNatives(companion, kMethods,
+                           sizeof(kMethods) / sizeof(kMethods[0])) != JNI_OK) {
+    return JNI_ERR;
+  }
+  return JNI_VERSION_1_6;
+}
