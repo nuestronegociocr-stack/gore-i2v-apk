@@ -2,6 +2,7 @@ package com.gore.i2v
 
 import android.content.Context
 import android.os.StatFs
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -21,7 +22,7 @@ import java.security.MessageDigest
  * Los modelos se mapean con mmap (vía TFLite) desde UFS 4.1: nunca se
  * cargan enteros en RAM. Ver docs/BLUEPRINT.md.
  */
-class ModelManager(context: Context) {
+class ModelManager(private val context: Context) {
 
     val modelsDir: File = File(context.filesDir, "models").apply { mkdirs() }
 
@@ -82,15 +83,34 @@ class ModelManager(context: Context) {
         onLog: (String) -> Unit,
         onProgress: (name: String, pct: Int) -> Unit,
     ): DownloadReport {
+        val t0 = System.currentTimeMillis()
         val ok = mutableListOf<String>()
         val failed = mutableListOf<String>()
         val skipped = mutableListOf<String>()
+        var totalBytes = 0L
+
+        fun emit(bytes: Long, error: String?) {
+            try {
+                val r = TelemetryReporter.get(context)
+                r.report(
+                    r.downloadEvent(
+                        ok = failed.isEmpty(),
+                        source = "github-releases+drive",
+                        filesOk = ok.size, filesFailed = failed.size, filesSkipped = skipped.size,
+                        bytes = bytes, ms = System.currentTimeMillis() - t0, error = error,
+                    ),
+                )
+            } catch (e: Exception) {
+                Log.w("GoreI2V", "Telemetría descarga: ${e.message}")
+            }
+        }
 
         val manifestText = try {
             fetchText(MANIFEST_URL)
         } catch (e: Exception) {
             if (MANIFEST_URL_FALLBACK.isEmpty()) {
                 onLog("Manifiesto inalcanzable: ${e.message}")
+                emit(0, "manifest: ${e.message}")
                 return DownloadReport(ok, listOf("manifest"), skipped)
             }
             onLog("Manifiesto Drive inalcanzable (${e.message}) — probando GitHub Releases …")
@@ -98,6 +118,7 @@ class ModelManager(context: Context) {
                 fetchText(MANIFEST_URL_FALLBACK)
             } catch (e2: Exception) {
                 onLog("Manifiesto inalcanzable en ambas fuentes: ${e2.message}")
+                emit(0, "manifest: ${e2.message}")
                 return DownloadReport(ok, listOf("manifest"), skipped)
             }
         }
@@ -147,6 +168,7 @@ class ModelManager(context: Context) {
                     tmp.delete()
                 }
                 ok += name
+                totalBytes += target.length()
                 onLog("$name: OK y verificado")
             } catch (e: Exception) {
                 tmp.delete()
@@ -154,6 +176,7 @@ class ModelManager(context: Context) {
                 onLog("$name: ${e.message}")
             }
         }
+        emit(totalBytes, if (failed.isEmpty()) null else "fallos: ${failed.joinToString(",")}")
         return DownloadReport(ok, failed, skipped)
     }
 

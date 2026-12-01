@@ -118,6 +118,74 @@ class TelemetryReporter private constructor(private val appContext: Context) {
         return payload
     }
 
+    // --- Constructor genérico: TODO evento lleva device/soc/app_version ---
+
+    fun baseEvent(type: String, nnapi: JSONObject = JSONObject()): JSONObject {
+        val device = DeviceInfo.collect(appContext)
+        val payload = JSONObject()
+        payload.put("device", deviceLabel(device))
+        payload.put("soc", "${device.optString("soc_manufacturer")} ${device.optString("soc_model")}")
+        payload.put("dram_gbs", JSONObject.NULL)
+        payload.put("nnapi", nnapi)
+        payload.put("event_type", type)
+        payload.put("app_version", BuildConfig.VERSION_NAME)
+        return payload
+    }
+
+    /** Etapa de inferencia en tiempo real (vae-encode / denoiser_stepN / vae-decode). */
+    fun stageEvent(
+        stage: String, ms: Long, invokeUs: Long, peakTempC: Long,
+        backend: String, ok: Boolean, note: String = "",
+    ) {
+        val nnapi = JSONObject()
+        nnapi.put("stage", stage)
+        nnapi.put("stage_ms", ms)
+        nnapi.put("invoke_us", invokeUs)
+        nnapi.put("peak_temp_c", peakTempC)
+        nnapi.put("stage_backend", backend)
+        nnapi.put("stage_ok", ok)
+        if (note.isNotEmpty()) nnapi.put("stage_note", note)
+        val p = baseEvent("inference_stage", nnapi)
+        p.put("backend", backend)
+        p.put("total_ms", ms)
+        report(p)
+    }
+
+    /** Descarga/verificación de modelos (fuente, bytes, SHA-256, duración). */
+    fun downloadEvent(
+        ok: Boolean, source: String, filesOk: Int, filesFailed: Int, filesSkipped: Int,
+        bytes: Long, ms: Long, error: String?,
+    ) {
+        val nnapi = JSONObject()
+        nnapi.put("dl_source", source)
+        nnapi.put("dl_files_ok", filesOk)
+        nnapi.put("dl_files_failed", filesFailed)
+        nnapi.put("dl_files_skipped", filesSkipped)
+        nnapi.put("dl_bytes", bytes)
+        nnapi.put("dl_ms", ms)
+        nnapi.put("dl_ok", ok)
+        if (error != null) nnapi.put("dl_error", error)
+        val p = baseEvent("models_download", nnapi)
+        p.put("total_ms", ms)
+        report(p)
+    }
+
+    /** Acción de UI (clics, selección de imagen, config) — qué hace el usuario. */
+    fun uiEvent(action: String, detail: JSONObject? = null) {
+        val nnapi = JSONObject()
+        nnapi.put("ui_action", action)
+        if (detail != null) nnapi.put("ui_detail", detail)
+        report(baseEvent("ui_action", nnapi))
+    }
+
+    /** Cualquier fallo medido (dónde + mensaje) — sin stacktraces enormes. */
+    fun errorEvent(where: String, message: String) {
+        val nnapi = JSONObject()
+        nnapi.put("err_where", where)
+        nnapi.put("err_message", message.take(300))
+        report(baseEvent("error", nnapi))
+    }
+
     private fun deviceLabel(device: JSONObject): String =
         "${device.optString("manufacturer")} ${device.optString("model")} (${device.optString("device")})"
 

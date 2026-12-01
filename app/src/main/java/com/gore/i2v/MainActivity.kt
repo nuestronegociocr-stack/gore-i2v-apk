@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * Gore I2V — Image-to-Video local en Xiaomi 15T (MT6899).
@@ -178,7 +179,9 @@ class MainActivity : AppCompatActivity() {
         telemetrySwitch.setOnCheckedChangeListener { _, on ->
             TelemetryConfig.setEnabled(this, on)
             if (on && TelemetryConfig.isConfigured(this)) {
-                TelemetryReporter.get(this).report(TelemetryReporter.get(this).appStartEvent())
+                val rep = TelemetryReporter.get(this)
+                rep.report(rep.appStartEvent())
+                rep.uiEvent("telemetry_toggle", JSONObject().put("enabled", true))
                 appendLog("Telemetría activada — eventos a Supabase")
             }
             updateTelemetryStatus()
@@ -189,6 +192,7 @@ class MainActivity : AppCompatActivity() {
                 telemetryUrlField.text.toString().trim(),
                 telemetryKeyField.text.toString().trim(),
             )
+            TelemetryReporter.get(this).uiEvent("telemetry_config_saved")
             appendLog("Configuración de telemetría guardada")
             updateTelemetryStatus()
         }
@@ -221,6 +225,7 @@ class MainActivity : AppCompatActivity() {
         generateButton.isEnabled = false
         progressBar.visibility = View.VISIBLE
         progressText.visibility = View.VISIBLE
+        TelemetryReporter.get(this).uiEvent("download_models_click")
 
         lifecycleScope.launch(Dispatchers.IO) {
             val report = modelManager.downloadAll(
@@ -257,8 +262,14 @@ class MainActivity : AppCompatActivity() {
                     previewImage.setImageBitmap(bmp)
                     generateButton.isEnabled = modelManager.status().ready
                     appendLog("Imagen cargada: ${bmp.width}×${bmp.height}")
+                    TelemetryReporter.get(this@MainActivity).uiEvent(
+                        "image_picked",
+                        JSONObject().put("width", bmp.width).put("height", bmp.height),
+                    )
                 } else {
                     appendLog("No se pudo decodificar la imagen")
+                    TelemetryReporter.get(this@MainActivity)
+                        .errorEvent("image_picked", "BitmapFactory devolvió null")
                 }
             }
         }
@@ -281,12 +292,24 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val pipeline = Pipeline(modelManager.modelsDir) { stage, frac ->
-                    runOnUiThread {
-                        progressBar.progress = (frac * 100).toInt()
-                        progressText.text = "Etapa: $stage (${(frac * 100).toInt()} %)"
-                    }
-                }
+                val reporter = TelemetryReporter.get(this@MainActivity)
+                reporter.uiEvent(
+                    "generate_click",
+                    JSONObject().put("frames", 16).put("fps", 8)
+                        .put("img_w", bmp.width).put("img_h", bmp.height),
+                )
+                val pipeline = Pipeline(
+                    modelManager.modelsDir,
+                    onProgress = { stage, frac ->
+                        runOnUiThread {
+                            progressBar.progress = (frac * 100).toInt()
+                            progressText.text = "Etapa: $stage (${(frac * 100).toInt()} %)"
+                        }
+                    },
+                    onStage = { st ->
+                        reporter.stageEvent(st.name, st.ms, st.invokeUs, st.peakTempC, st.backend, st.ok, st.note)
+                    },
+                )
                 val result = pipeline.generate(bmp)
                 withContext(Dispatchers.Main) {
                     appendLog(
@@ -294,7 +317,6 @@ class MainActivity : AppCompatActivity() {
                             "backend ${result.backend} · throttled=${result.throttled}"
                     )
                     // Telemetría en tiempo real → Supabase (opt-in, con cola offline).
-                    val reporter = TelemetryReporter.get(this@MainActivity)
                     reporter.report(reporter.generationEvent(result, frames = 16, fps = 8))
                     updateTelemetryStatus()
                     android.os.Handler(android.os.Looper.getMainLooper())
@@ -306,6 +328,8 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 Log.e(tag, "Error de generación", e)
+                TelemetryReporter.get(this@MainActivity)
+                    .errorEvent("generation", e.message ?: e.javaClass.simpleName)
                 withContext(Dispatchers.Main) {
                     appendLog("Error: ${e.message}")
                 }

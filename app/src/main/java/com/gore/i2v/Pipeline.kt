@@ -37,6 +37,7 @@ import kotlin.math.max
 class Pipeline(
     private val modelsDir: File,
     private val onProgress: (stage: String, fraction: Float) -> Unit = { _, _ -> },
+    private val onStage: (StageStat) -> Unit = {},
 ) {
     private val tag = "GoreI2V"
 
@@ -44,6 +45,17 @@ class Pipeline(
     private var usedFallback = false
     private var peakTempC = 0L
     private var invokeUsTotal = 0L
+
+    /** Estadística de una etapa — sale en tiempo real vía [onStage]. */
+    data class StageStat(
+        val name: String,
+        val ms: Long,
+        val invokeUs: Long,
+        val peakTempC: Long,
+        val backend: String,
+        val ok: Boolean,
+        val note: String = "",
+    )
 
     data class Result(
         val outputFile: File,
@@ -54,6 +66,7 @@ class Pipeline(
         val peakTempC: Long,
         val invokeUsTotal: Long,
         val usedFallback: Boolean,
+        val stages: List<StageStat> = emptyList(),
     )
 
     /**
@@ -68,14 +81,29 @@ class Pipeline(
         peakTempC = 0L
         invokeUsTotal = 0L
 
+        // Telemetría por etapa: cada mark() emite un evento en tiempo real.
+        val stages = mutableListOf<StageStat>()
+        fun mark(name: String, tStart: Long, invokeUs: Long, temp: Long,
+                 backend: String, ok: Boolean, note: String = "") {
+            val st = StageStat(name, System.currentTimeMillis() - tStart, invokeUs, temp, backend, ok, note)
+            stages += st
+            onStage(st)
+        }
+
         // --- Etapa 1: VAE Encoder (imagen 512×512 → latente z₀) ---
         onProgress("vae-encode", 0.05f)
+        val tEnc = System.currentTimeMillis()
         val vaeEnc = I2VEngine.create(File(modelsDir, "vae_encoder.tflite").absolutePath)
-            ?: error("No se pudo cargar vae_encoder.tflite")
+            ?: run { mark("vae_encoder", tEnc, 0, 0, "", false, "load"); error("No se pudo cargar vae_encoder.tflite") }
+        val encBackend = vaeEnc.backend.name
         val latent0 = FloatArray(LATENT_FRAME)
         val imgTensor = preprocess(image)
-        vaeEnc.invoke(imgTensor, latent0).getOrElse { error("VAE-Enc: ${it.message}") }
+        val encSt = vaeEnc.invoke(imgTensor, latent0)
+            .getOrElse { mark("vae_encoder", tEnc, 0, 0, encBackend, false, it.message ?: "invoke"); error("VAE-Enc: ${it.message}") }
         vaeEnc.close()
+        invokeUsTotal += encSt.invokeUs
+        peakTempC = max(peakTempC, encSt.peakTempC)
+        mark("vae_encoder", tEnc, encSt.invokeUs, encSt.peakTempC, encBackend, true)
 
         // --- Condicionamiento I2V: latente video (C,F,H,W) ---
         val z = FloatArray(LATENT_VIDEO)
@@ -89,16 +117,23 @@ class Pipeline(
 
         // --- Etapa 2: Denoiser destilado (2 pasos sobre el latente video) ---
         onProgress("denoise", 0.20f)
+        val tDnLoad = System.currentTimeMillis()
         val denoiser = I2VEngine.create(File(modelsDir, "denoiser_2step.tflite").absolutePath)
-            ?: error("No se pudo cargar denoiser_2step.tflite")
+            ?: run { mark("load_denoiser", tDnLoad, 0, 0, "", false, "load"); error("No se pudo cargar denoiser_2step.tflite") }
+        mark("load_denoiser", tDnLoad, 0, 0, denoiser.backend.name, true, "carga/mmap del modelo de 2.3 GB")
         var backend = denoiser.backend
         repeat(DENOISE_STEPS) { step ->
+            val tStep = System.currentTimeMillis()
+            var stepUs = 0L
+            var stepTemp = 0L
             val out = FloatArray(LATENT_VIDEO)
             denoiser.invoke(z, out)
                 .onSuccess {
                     throttled = throttled || it.throttled
                     peakTempC = max(peakTempC, it.peakTempC)
                     invokeUsTotal += it.invokeUs
+                    stepUs = it.invokeUs
+                    stepTemp = it.peakTempC
                 }
                 .onFailure {
                     // Fallback numérico: reintento FP32 CPU (BLUEPRINT Fase 4).
@@ -112,31 +147,45 @@ class Pipeline(
                     val st = cpu.invoke(z, out).getOrElse { e -> error("Denoiser FP32: ${e.message}") }
                     peakTempC = max(peakTempC, st.peakTempC)
                     invokeUsTotal += st.invokeUs
+                    stepUs = st.invokeUs
+                    stepTemp = st.peakTempC
                     cpu.close()
                     backend = I2VEngine.Backend.CPU_XNNPACK
                 }
             System.arraycopy(out, 0, z, 0, LATENT_VIDEO)
+            mark("denoiser_step${step + 1}", tStep, stepUs, stepTemp, backend.name, true,
+                if (usedFallback) "fallback-fp32-cpu" else "")
             onProgress("denoise", 0.20f + 0.30f * (step + 1) / DENOISE_STEPS)
         }
         denoiser.close() // Libera ~0,95 GB antes de cargar el VAE Decoder.
 
         // --- Etapa 3: VAE Decoder (latente → frames) + codificación H.264 ---
         onProgress("vae-decode", 0.55f)
+        val tDec = System.currentTimeMillis()
         val vaeDec = I2VEngine.create(File(modelsDir, "vae_decoder.tflite").absolutePath)
-            ?: error("No se pudo cargar vae_decoder.tflite")
+            ?: run { mark("vae_decode_encode", tDec, 0, 0, "", false, "load"); error("No se pudo cargar vae_decoder.tflite") }
+        val decBackend = vaeDec.backend.name
         val outFile = File(modelsDir, "gore_i2v_output.mp4")
         val encoder = H264Encoder(outFile, image.width, image.height, fps)
         encoder.start()
         val latF = FloatArray(LATENT_FRAME)
         val frameTensor = FloatArray(FRAME_ELEMS)
+        var decUs = 0L
+        var decTemp = 0L
         for (f in 0 until frames) {
             sliceFrame(z, f, latF, frames)
-            vaeDec.invoke(latF, frameTensor).getOrElse { error("VAE-Dec frame $f: ${it.message}") }
+            val st = vaeDec.invoke(latF, frameTensor)
+                .getOrElse { mark("vae_decode_encode", tDec, decUs, decTemp, decBackend, false, "frame $f: ${it.message}"); error("VAE-Dec frame $f: ${it.message}") }
+            decUs += st.invokeUs
+            decTemp = max(decTemp, st.peakTempC)
             encoder.encodeFrame(postprocess(frameTensor, image.width, image.height))
             onProgress("vae-decode", 0.55f + 0.40f * (f + 1) / frames)
         }
         encoder.stop()
         vaeDec.close()
+        invokeUsTotal += decUs
+        peakTempC = max(peakTempC, decTemp)
+        mark("vae_decode_encode", tDec, decUs, decTemp, decBackend, true, "$frames frames + h264")
 
         val peakRssMb = Debug.getNativeHeapAllocatedSize() / (1024 * 1024)
         onProgress("done", 1.0f)
@@ -149,6 +198,7 @@ class Pipeline(
             peakTempC = peakTempC,
             invokeUsTotal = invokeUsTotal,
             usedFallback = usedFallback,
+            stages = stages.toList(),
         )
     }
 
