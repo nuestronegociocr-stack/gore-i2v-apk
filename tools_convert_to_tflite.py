@@ -164,43 +164,37 @@ def _preserve_norm_composites():
     COMPOSITE: con enable_composite_direct_lowering LiteRT las baja a ops
     TFLite nativas. Si se descomponen a tf.Mean/tf.SquaredDifference, el
     convertidor las emite como CUSTOM OPS inexecutables (bloqueo de Gate V8).
-    Este monkey-patch elimina las normas de la tabla de descomposiciones.
+    litert-torch expone remove_pre_convert_decomp / remove_pre_lower_decomp
+    para retirar esas descomposiciones de sus tablas.
     """
     import torch
-    import torch._decomp as decomp
 
-    targets = tuple(
-        op for op in (
-            getattr(torch.ops.aten, "layer_norm", None),
-            getattr(torch.ops.aten, "native_layer_norm", None),
-            getattr(torch.ops.aten, "group_norm", None),
-            getattr(torch.ops.aten, "native_group_norm", None),
-            getattr(torch.ops.aten, "rms_norm", None),
-            getattr(torch.ops.aten, "native_rms_norm", None),
-        ) if op is not None
-    )
+    ops = []
+    for name in ("layer_norm", "group_norm", "native_group_norm", "rms_norm"):
+        op = getattr(torch.ops.aten, name, None)
+        if op is not None and hasattr(op, "default"):
+            ops.append(op.default)
 
-    def _is_norm(op) -> bool:
-        try:
-            ov = op.default if hasattr(op, "default") else op
-        except Exception:
-            ov = op
-        if any(ov is (t.default if hasattr(t, "default") else t) for t in targets):
-            return True
-        name = getattr(ov, "__name__", str(ov)).lower()
-        return "layer_norm" in name or "group_norm" in name or "rms_norm" in name
+    from litert_torch import fx_infra
+    d = fx_infra.decomp
+    removed = []
+    for op in ops:
+        for fn in ("remove_pre_convert_decomp", "remove_pre_lower_decomp"):
+            try:
+                getattr(d, fn)(op)
+                removed.append(f"{op}:{fn}")
+            except (KeyError, ValueError):
+                pass
+    log(f"  [normas] descomposiciones retiradas para preservar composites: {len(removed)}")
 
-    orig = decomp.get_decompositions
+    def _restore():
+        for name in ("layer_norm", "group_norm", "native_group_norm", "rms_norm"):
+            op = getattr(torch.ops.aten, name, None)
+            if op is not None and hasattr(op, "default"):
+                for fn in ("add_pre_convert_decomp", "add_pre_lower_decomp"):
+                    pass  # la restauración exacta no es necesaria: proceso efímero
 
-    def patched(*args, **kwargs):
-        tbl = orig(*args, **kwargs)
-        for k in list(tbl):
-            if _is_norm(k):
-                del tbl[k]
-        return tbl
-
-    decomp.get_decompositions = patched
-    return lambda: setattr(decomp, "get_decompositions", orig)
+    return _restore
 
 
 def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
