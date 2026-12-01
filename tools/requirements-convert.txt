@@ -18,7 +18,7 @@ safetensors>=0.4
 # Versiones FIJAS: probadas con AnimateDiff-Lightning 2-step (from_unet2d +
 # motion_adapter). diffusers>=0.28 refactorizó attention.py y rompe las formas
 # del UNetMotionModel (65536 vs 4096 en attn_output + hidden_states).
-onnx>=1.16
+onnx==1.17.0               # 1.18+ exige ml_dtypes.float4 (incompatible con TF 2.18)
 onnxscript>=0.1.0
 diffusers==0.27.2
 huggingface_hub==0.25.2
