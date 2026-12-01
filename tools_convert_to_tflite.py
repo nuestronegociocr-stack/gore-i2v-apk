@@ -198,6 +198,14 @@ def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
         mode=qa.Mode.DYNAMIC_RANGE, algorithm=qa.Algorithm.MIN_MAX,
         granularity=qa.Granularity.CHANNELWISE))
     base = tr.translate_to_ai_edge_recipe(rec)[0]
+    # Regla FP16 (FLOAT_CAST): cast puro de pesos a float16 — SIN cuantización,
+    # por eso NO toca el remapeo de ejes que revienta con tensores >4D
+    # (constantes posicionales del UNet). Mitad de tamaño, mismo contrato.
+    rec_fp16 = qr.GenerativeQuantRecipe(default=qr.LayerQuantRecipe(
+        activation_dtype=qa.Dtype.FP32, weight_dtype=qa.Dtype.FP16,
+        mode=qa.Mode.WEIGHT_ONLY, algorithm=qa.Algorithm.FLOAT_CAST,
+        granularity=qa.Granularity.NONE))
+    fp16 = tr.translate_to_ai_edge_recipe(rec_fp16)[0]
     rules = [{**base, "operation": op} for op in (
         TFLOperationName.CONV_2D,
         TFLOperationName.DEPTHWISE_CONV_2D,
@@ -215,6 +223,18 @@ def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
         ("CONV_2D+DEPTHWISE+FC+CONV_2D_TRANSPOSE", rules),
         ("CONV_2D+FC", [{**base, "operation": op} for op in (
             TFLOperationName.CONV_2D, TFLOperationName.FULLY_CONNECTED)]),
+        # Mixto: convs FP16-pesos + FC INT8 — evita el bug de axis-remap
+        # (el cast fp16 no calcula parámetros de cuantización) y deja el
+        # denoiser por debajo del límite de 2 GB de GitHub Releases.
+        ("CONV+DEPTHWISE+CONVT FP16 + FC INT8",
+         [{**fp16, "operation": op} for op in (
+             TFLOperationName.CONV_2D,
+             TFLOperationName.DEPTHWISE_CONV_2D,
+             TFLOperationName.CONV_2D_TRANSPOSE)] +
+         [{**base, "operation": TFLOperationName.FULLY_CONNECTED}]),
+        ("CONV_2D FP16 + FC INT8",
+         [{**fp16, "operation": TFLOperationName.CONV_2D},
+          {**base, "operation": TFLOperationName.FULLY_CONNECTED}]),
         # CONV_2D-solo ANTES de FC-solo: si el bug de axis solo aparece al
         # combinar ops, los convs (la masa del UNet) sí entran a INT8.
         ("CONV_2D", [{**base, "operation": TFLOperationName.CONV_2D}]),
