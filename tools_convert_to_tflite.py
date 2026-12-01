@@ -113,6 +113,7 @@ def build_unet_motion(ckpt: str):
     (2 pasos: el scheduler DDIM solo requiere 2 evaluaciones).
     """
     import torch
+    import safetensors.torch  # noqa: F401 — diffusers 0.27 usa safetensors.torch sin importarlo
     from diffusers import MotionAdapter, UNetMotionModel, UNet2DConditionModel
 
     log("Cargando UNet SD1.5 + motion adapter ...")
@@ -160,6 +161,7 @@ def export_denoiser_onnx(unet, out_path: str) -> None:
 def export_vae_onnx(out_dir: str) -> tuple[str, str]:
     """Exporta encoder y decoder del VAE SD1.5 por separado (subgrafos reales)."""
     import torch
+    import safetensors.torch  # noqa: F401 — diffusers 0.27 usa safetensors.torch sin importarlo
     from diffusers import AutoencoderKL
 
     log("Cargando VAE SD1.5 ...")

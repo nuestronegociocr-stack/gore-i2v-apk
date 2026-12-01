@@ -22,5 +22,7 @@ onnx>=1.16
 onnxscript>=0.1.0
 diffusers==0.27.2
 huggingface_hub==0.25.2
+safetensors==0.4.5
+accelerate==0.34.2
 tensorflow-cpu==2.18.0
 torch==2.6.0

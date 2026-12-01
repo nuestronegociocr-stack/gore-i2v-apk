@@ -30,16 +30,28 @@ find_library(android-lib android)
 
 # --- TensorFlow Lite (AAR oficial, descargado por el script) ---
 set(TFLITE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tflite)
-if(NOT EXISTS ${TFLITE_DIR}/headers/tensorflow/lite/c/c_api.h)
-    message(FATAL_ERROR
-        "No se encontraron los headers de TFLite. Ejecuta primero:\n"
-        "  scripts/download_tflite.sh\n"
-        "que descarga el AAR oficial 2.17.0 de Maven Central.")
+set(TFLITE_JNI_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../../jniLibs/${ANDROID_ABI}/libtensorflowlite_jni.so)
+get_filename_component(TFLITE_JNI_LIB "${TFLITE_JNI_LIB}" ABSOLUTE)
+
+# Auto-recuperación: si faltan headers o el .so, ejecuta el script de descarga.
+if(NOT EXISTS "${TFLITE_DIR}/headers/tensorflow/lite/c/c_api.h"
+   OR NOT EXISTS "${TFLITE_JNI_LIB}")
+    message(STATUS "TFLite ausente — ejecutando scripts/download_tflite.sh ...")
+    execute_process(
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/download_tflite.sh"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../../.."
+        RESULT_VARIABLE _tflite_dl_res)
+    if(NOT _tflite_dl_res EQUAL 0)
+        message(FATAL_ERROR "download_tflite.sh falló (código ${_tflite_dl_res}).")
+    endif()
 endif()
 
-# Librería nativa de TFLite (la misma que Gradle empaqueta desde jniLibs).
-set(TFLITE_JNI_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../../jniLibs/${ANDROID_ABI}/libtensorflowlite_jni.so)
-if(NOT EXISTS ${TFLITE_JNI_LIB})
+if(NOT EXISTS "${TFLITE_DIR}/headers/tensorflow/lite/c/c_api.h")
+    message(FATAL_ERROR
+        "No se encontraron los headers de TFLite en ${TFLITE_DIR}/headers. "
+        "Ejecuta scripts/download_tflite.sh")
+endif()
+if(NOT EXISTS "${TFLITE_JNI_LIB}")
     message(FATAL_ERROR "No se encontró ${TFLITE_JNI_LIB}. Ejecuta scripts/download_tflite.sh")
 endif()
 
