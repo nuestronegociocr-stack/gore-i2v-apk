@@ -1,5 +1,7 @@
 package com.gore.i2v
 
+import android.util.Log
+
 /**
  * Wrapper Kotlin del motor nativo Gore I2V (C++17 + TFLite + delegate NNAPI).
  *
@@ -81,12 +83,19 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
             threads: Int = 4,
             allowFp16: Boolean = false,
         ): I2VEngine? {
-            val handle = nativeCreate(
-                modelPath,
-                if (backend == Backend.NPU_NNAPI) 0 else 1,
-                threads,
-                allowFp16,
-            )
+            // Cualquier Throwable (UnsatisfiedLinkError, error nativo del shim…)
+            // se convierte en null: la app NUNCA debe crashear por un modelo.
+            val handle = try {
+                nativeCreate(
+                    modelPath,
+                    if (backend == Backend.NPU_NNAPI) 0 else 1,
+                    threads,
+                    allowFp16,
+                )
+            } catch (t: Throwable) {
+                Log.e("GoreI2V", "nativeCreate falló para $modelPath", t)
+                0L
+            }
             return if (handle != 0L) I2VEngine(handle) else null
         }
 

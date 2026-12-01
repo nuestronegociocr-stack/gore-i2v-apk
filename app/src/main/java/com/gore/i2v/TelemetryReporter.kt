@@ -251,7 +251,7 @@ class TelemetryReporter private constructor(private val appContext: Context) {
         val key = TelemetryConfig.anonKey(appContext)
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("$url/rest/v1/telemetry") as HttpURLConnection).apply {
+            conn = (URL("$url/rest/v1/telemetry").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 10_000
                 readTimeout = 15_000
