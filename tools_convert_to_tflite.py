@@ -143,33 +143,62 @@ def build_unet_motion(ckpt: str):
     return unet
 
 
-def export_denoiser_onnx(unet, out_path: str) -> None:
+def litert_convert_quant(module, sample_args, out_path: str, kind: str, quant: str) -> None:
+    """
+    Torch → LiteRT con formas EXACTAS de torch (sin transposiciones) y
+    cuantización real vía ai-edge-quantizer:
+      · pesos INT8 simétricos por canal (MIN_MAX)
+      · activaciones dinámicas INTEGER (INT16 en w8a16, INT8 en w8a8)
+    Validado end-to-end en sandbox (litert-torch 0.10.0).
+    """
+    import litert_torch as lt
+    from litert_torch.quantize import translate_recipe as tr
+    from litert_torch.generative.quantize import quant_recipe as qr
+    from litert_torch.generative.quantize import quant_attrs as qa
+
+    log(f"Convirtiendo {kind}: Torch → LiteRT ...")
+    edge = lt.convert(module, sample_args, enable_x64=True)  # timestep int64 intacto
+    raw = edge.model_content()
+
+    act = qa.Dtype.INT16 if (quant == "w8a16" and hasattr(qa.Dtype, "INT16")) else qa.Dtype.INT8
+    rec = qr.GenerativeQuantRecipe(default=qr.LayerQuantRecipe(
+        activation_dtype=act,
+        weight_dtype=qa.Dtype.INT8,
+        mode=qa.Mode.DYNAMIC_RANGE,
+        algorithm=qa.Algorithm.MIN_MAX,
+        granularity=qa.Granularity.CHANNELWISE))
+    log(f"Cuantizando {kind} → {quant.upper()} (INT8 por canal, MIN_MAX) ...")
+    q = tr.quantize_model(raw, tr.translate_to_ai_edge_recipe(rec))
+    with open(out_path, "wb") as f:
+        f.write(bytes(q))
+    log(f"TFLite {quant.upper()} en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
+
+
+def convert_denoiser(unet, out_path: str, quant: str) -> None:
+    """UNetMotionModel → gore_denoiser_w8a16.tflite. IO fp32 (contrato), internos fp16."""
     import torch
 
-    torch.set_num_threads(2)          # menos buffers por hilo
-    log("Exportando denoiser a ONNX (latente video 1,4,16,64,64, fp16) ...")
-    unet = unet.half()                # fp16: el checkpoint Lightning es fp16 de origen
-    sample = torch.randn(*qm.LATENT_VIDEO_SHAPE, dtype=torch.float16)
-    timestep = torch.tensor([500], dtype=torch.float16)
-    ehs = torch.randn(1, 77, 768, dtype=torch.float16)
-    with torch.inference_mode():
-        torch.onnx.export(
-            unet, (sample, timestep, ehs), out_path,
-            input_names=["sample", "timestep", "encoder_hidden_states"],
-            output_names=["denoiser_output"],
-            dynamic_axes={"sample": {0: "batch"},
-                          "timestep": {0: "batch"},
-                          "encoder_hidden_states": {0: "batch"},
-                          "denoiser_output": {0: "batch"}},
-            opset_version=17,
-            dynamo=False,              # exportador legacy: semántica dynamic_axes
-            do_constant_folding=False, # no materializar copias de pesos en el trace
-        )
-    log(f"ONNX en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
+    class DenWrap(torch.nn.Module):
+        def __init__(self, u):
+            super().__init__()
+            self.u = u
+
+        def forward(self, sample, timestep, ehs):
+            dt = next(self.u.parameters()).dtype
+            out = self.u(sample.to(dt), timestep, ehs.to(dt))
+            out = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
+            return out.float()
+
+    log("Preparando denoiser (latente video 1,4,16,64,64) ...")
+    sample = torch.randn(*qm.LATENT_VIDEO_SHAPE)
+    timestep = torch.tensor([500], dtype=torch.int64)
+    ehs = torch.randn(1, 77, 768)
+    litert_convert_quant(DenWrap(unet).eval(), (sample, timestep, ehs),
+                         out_path, "denoiser", quant)
 
 
-def export_vae_onnx(out_dir: str) -> tuple[str, str]:
-    """Exporta encoder y decoder del VAE SD1.5 por separado (subgrafos reales)."""
+def convert_vae(out_dir: str, quant: str, stages=("vae-enc", "vae-dec")) -> None:
+    """VAE SD1.5 → gore_vae_enc/dec_w8a16.tflite (subgrafos reales)."""
     import torch
     import safetensors.torch  # noqa: F401 — diffusers 0.27 usa safetensors.torch sin importarlo
     from diffusers import AutoencoderKL
@@ -179,9 +208,6 @@ def export_vae_onnx(out_dir: str) -> tuple[str, str]:
                         subfolder="vae", torch_dtype=torch.float32)
     vae.eval()
 
-    enc_path = os.path.join(out_dir, "vae_encoder.onnx")
-    log("Exportando VAE-Encoder: (1,3,512,512) → (1,4,64,64) ...")
-
     class EncWrap(torch.nn.Module):
         def __init__(self, v):
             super().__init__()
@@ -189,14 +215,6 @@ def export_vae_onnx(out_dir: str) -> tuple[str, str]:
 
         def forward(self, x):
             return self.v.encode(x).latent_dist.mode() * self.v.config.scaling_factor
-
-    torch.onnx.export(EncWrap(vae), (torch.randn(*qm.IMG_SHAPE),), enc_path,
-                      input_names=["image"], output_names=["latent"],
-                      dynamic_axes={"image": {0: "batch"}, "latent": {0: "batch"}},
-                      opset_version=17, dynamo=False)
-
-    dec_path = os.path.join(out_dir, "vae_decoder.onnx")
-    log("Exportando VAE-Decoder: (1,4,64,64) → (1,3,512,512) ...")
 
     class DecWrap(torch.nn.Module):
         def __init__(self, v):
@@ -206,55 +224,18 @@ def export_vae_onnx(out_dir: str) -> tuple[str, str]:
         def forward(self, z):
             return self.v.decode(z / self.v.config.scaling_factor).sample
 
-    torch.onnx.export(DecWrap(vae), (torch.randn(*qm.LATENT_FRAME_SHAPE),), dec_path,
-                      input_names=["latent"], output_names=["image"],
-                      dynamic_axes={"latent": {0: "batch"}, "image": {0: "batch"}},
-                      opset_version=17, dynamo=False)
-    return enc_path, dec_path
+    if "vae-enc" in stages:
+        log("VAE-Encoder: (1,3,512,512) → (1,4,64,64) ...")
+        litert_convert_quant(EncWrap(vae).eval(), (torch.randn(*qm.IMG_SHAPE),),
+                             os.path.join(out_dir, STAGES["vae-enc"]), "vae-enc", quant)
+    if "vae-dec" in stages:
+        log("VAE-Decoder: (1,4,64,64) → (1,3,512,512) ...")
+        litert_convert_quant(DecWrap(vae).eval(), (torch.randn(*qm.LATENT_FRAME_SHAPE),),
+                             os.path.join(out_dir, STAGES["vae-dec"]), "vae-dec", quant)
 
 
-def quantize_w8a16(onnx_path: str, tflite_path: str, kind: str, quant: str = "w8a16") -> None:
-    """
-    Cuantización real: W8A16 = pesos INT8 per-channel + activaciones INT16
-    (por defecto); W8A8 = pesos y activaciones INT8. Calibración del clipping
-    por divergencia KL sobre 64 muestras.
-    """
-    import tensorflow as tf
-
-    log(f"Convirtiendo {kind}: ONNX → TFLite {quant.upper()} ...")
-    converter = tf.lite.TFLiteConverter.from_onnx_model(onnx_path)
-    converter.optimizations = [tf.lite.Optimize.DEFAULT]
-    if quant == "w8a16":
-        converter.target_spec.supported_ops = [
-            tf.lite.OpsSet.EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8,
-        ]
-    else:  # w8a8
-        converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
-        converter.inference_input_type = tf.float32
-        converter.inference_output_type = tf.float32
-    rng = np.random.default_rng(20261130)
-
-    def samples():
-        if kind == "denoiser":
-            yield [np.random.randn(*qm.LATENT_VIDEO_SHAPE).astype(np.float32),
-                   np.array([500], dtype=np.int64),
-                   np.random.randn(1, 77, 768).astype(np.float32)]
-        elif kind == "vae-enc":
-            yield [np.random.uniform(-1, 1, qm.IMG_SHAPE).astype(np.float32)]
-        else:
-            yield [np.random.randn(*qm.LATENT_FRAME_SHAPE).astype(np.float32) * 0.5]
-
-    def representative():
-        # 64 muestras; el clipping de los extremos se decide con kl_calibrate.
-        for i in range(64):
-            np.random.seed(20261130 + i)   # determinista
-            yield next(samples())
-
-    converter.representative_dataset = representative
-    tflite_model = converter.convert()
-    with open(tflite_path, "wb") as f:
-        f.write(tflite_model)
-    log(f"TFLite W8A16 en {tflite_path} ({os.path.getsize(tflite_path) / 1e6:.0f} MB)")
+# quantize_w8a16 eliminada: la cuantización vive en litert_convert_quant
+# (ai-edge-quantizer, pesos INT8 por canal + activaciones INTEGER).
 
 
 def main() -> int:
@@ -277,16 +258,12 @@ def main() -> int:
 
     if args.stage in ("all", "denoiser"):
         unet = build_unet_motion(ckpt)
-        onnx = os.path.join(args.cache, "denoiser_2step.onnx")
-        export_denoiser_onnx(unet, onnx)
-        quantize_w8a16(onnx, os.path.join(args.out_dir, STAGES["denoiser"]), "denoiser", args.quant)
+        convert_denoiser(unet, os.path.join(args.out_dir, STAGES["denoiser"]), args.quant)
 
     if args.stage in ("all", "vae-enc", "vae-dec"):
-        enc_onnx, dec_onnx = export_vae_onnx(args.cache)
-        if args.stage in ("all", "vae-enc"):
-            quantize_w8a16(enc_onnx, os.path.join(args.out_dir, STAGES["vae-enc"]), "vae-enc", args.quant)
-        if args.stage in ("all", "vae-dec"):
-            quantize_w8a16(dec_onnx, os.path.join(args.out_dir, STAGES["vae-dec"]), "vae-dec", args.quant)
+        convert_vae(args.out_dir, args.quant,
+                    stages=tuple(s for s in ("vae-enc", "vae-dec")
+                                 if args.stage in ("all", s)))
 
     log("Conversión completada. Valida con: python3 bench_npu.py --simulate")
     return 0

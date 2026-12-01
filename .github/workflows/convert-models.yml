@@ -48,7 +48,7 @@ concurrency:
 jobs:
   convert-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     env:
       QUANT_MODE: ${{ inputs.quant_mode || 'w8a16' }}
       STAGE: ${{ inputs.stage || 'all' }}
@@ -70,6 +70,7 @@ jobs:
       - name: Instalar dependencias (torch CPU vía índice oficial de PyTorch)
         run: |
           python3 -m pip install --upgrade pip
+          pip install "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
           pip install -r tools/requirements-convert.txt
 
       - name: "Gate matemático 16/16 + contrato (--dry-run)"

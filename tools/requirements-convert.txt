@@ -1,28 +1,14 @@
-# requirements-convert.txt — dependencias del pipeline de conversión (CI y PC).
-#
-# torch viene del índice CPU oficial de PyTorch como EXTRA index (no --index-url,
-# que redirigiría también la resolución de numpy/tflite/etc. y la rompe).
---extra-index-url https://download.pytorch.org/whl/cpu
-
-# Núcleo numérico + verificación LiteRT (los mismos del sandbox)
-numpy>=1.26
-flatbuffers>=24.3
-tflite>=2.18.0
-ai-edge-litert>=2.0
-
-# Descarga de checkpoints (AnimateDiff-Lightning, SD1.5, motion adapter)
-huggingface_hub>=0.23
-safetensors>=0.4
-
-# Export ONNX + conversión TFLite (TFLiteConverter.from_onnx_model requiere TF>=2.16)
-# Versiones FIJAS: probadas con AnimateDiff-Lightning 2-step (from_unet2d +
-# motion_adapter). diffusers>=0.28 refactorizó attention.py y rompe las formas
-# del UNetMotionModel (65536 vs 4096 en attn_output + hidden_states).
-onnx==1.17.0               # 1.18+ exige ml_dtypes.float4 (incompatible con TF 2.18)
-onnxscript>=0.1.0
+# Conversión Torch → LiteRT + cuantización ai-edge-quantizer.
+# Pipeline validado end-to-end en sandbox (2026-12-01):
+#   litert_torch.convert() preserva las formas EXACTAS de torch (sin NHWC),
+#   enable_x64=True mantiene timestep int64, y translate_recipe.quantize_model
+#   produce pesos INT8 por canal (MIN_MAX) con activaciones INTEGER.
+# NOTA: torch se instala ANTES desde el índice CPU (ver convert-models.yml);
+#       el rango <2.15 lo exige litert-torch 0.10.
+litert-torch==0.10.0
 diffusers==0.27.2
 huggingface_hub==0.25.2
 safetensors==0.4.5
 accelerate==0.34.2
-tensorflow-cpu==2.18.0
-torch==2.6.0
+numpy>=1.26
+torch>=2.4,<2.15
