@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Gore I2V: On-Device Image-to-Video with Distilled Diffusion on MediaTek MT6899 NPU"
+authors:
+  - family-names: Matamoros
+    given-names: Andrey
+version: "1.0.0"
+date-released: "2026-12-01"
+license: MIT
+repository-code: "https://github.com/nuestronegociocr-stack/gore-i2v-apk"
+keywords:
+  - image-to-video
+  - on-device AI
+  - diffusion models
+  - NPU
+  - MediaTek MT6899
+  - model quantization
+  - W8A16
+  - LiteRT
+abstract: >-
+  Gore I2V runs a 2-step distilled image-to-video diffusion pipeline
+  (AnimateDiff-Lightning + SD1.5 VAE) entirely on a Xiaomi 15T (MediaTek
+  Dimensity 8400-Ultra, MT6899) using the NPU 880 via LiteRT/NNAPI with
+  W8A16 quantization, a zero-copy C++17 engine and a reproducible,
+  verification-gated model CI pipeline.
