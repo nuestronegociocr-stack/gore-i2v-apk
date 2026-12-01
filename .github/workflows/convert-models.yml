@@ -83,11 +83,19 @@ jobs:
           case "$QUANT_MODE" in w8a16|w8a8) ;; *) echo "quant_mode inválido: $QUANT_MODE"; exit 1 ;; esac
           case "$STAGE" in all|denoiser|vae-enc|vae-dec) ;; *) echo "stage inválido: $STAGE"; exit 1 ;; esac
 
-      - name: "Fase 1: exportación LiteRT (lightweight, a disco)"
+      - name: "Fase 1: exportación LiteRT (lightweight + V2, a disco)"
         run: |
           mkdir -p models_out
-          python3 tools_convert_to_tflite.py \
-            --stage "$STAGE" --quant "$QUANT_MODE" --out-dir models_out --phase export
+          # cada etapa en SU proceso: libera RAM y aísla el estado de torch.export
+          if [ "$STAGE" = "all" ] || [ "$STAGE" = "denoiser" ]; then
+            python3 tools_convert_to_tflite.py --stage denoiser --quant "$QUANT_MODE" --out-dir models_out --phase export
+          fi
+          if [ "$STAGE" = "all" ] || [ "$STAGE" = "vae-enc" ]; then
+            python3 tools_convert_to_tflite.py --stage vae-enc --quant "$QUANT_MODE" --out-dir models_out --phase export
+          fi
+          if [ "$STAGE" = "all" ] || [ "$STAGE" = "vae-dec" ]; then
+            python3 tools_convert_to_tflite.py --stage vae-dec --quant "$QUANT_MODE" --out-dir models_out --phase export
+          fi
 
       - name: "Fase 2: cuantización INT8 (ai-edge-quantizer, proceso sin torch)"
         run: |

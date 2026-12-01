@@ -262,6 +262,22 @@ def convert_vae(out_dir: str, quant: str, stages=("vae-enc", "vae-dec"), phase: 
                         subfolder="vae", torch_dtype=torch.float32)
     vae.eval()
 
+    class Pointwise1x1(torch.nn.Module):
+        """Conv2d 1×1 ≡ einsum exacto. Evita el bug de torch.export (non-strict)
+        sobre Conv2d kernel=1 en el decodificador (post_quant_conv)."""
+
+        def __init__(self, conv):
+            super().__init__()
+            self.register_buffer("w", conv.weight[:, :, 0, 0].detach().clone())
+            self.register_buffer("b", (conv.bias if conv.bias is not None
+                                       else torch.zeros(conv.out_channels)).detach().clone())
+
+        def forward(self, x):
+            return torch.einsum("nchw,dc->ndhw", x, self.w) + self.b.view(1, -1, 1, 1)
+
+    vae.post_quant_conv = Pointwise1x1(vae.post_quant_conv)  # decode
+    vae.quant_conv = Pointwise1x1(vae.quant_conv)            # encode
+
     if "vae-enc" in stages:
         log("VAE-Encoder: (1,3,512,512) → (1,4,64,64) ...")
         litert_export_fp32(EncWrap(vae).eval(), (torch.randn(*qm.IMG_SHAPE),),
