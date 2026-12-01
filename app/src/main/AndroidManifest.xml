@@ -9,6 +9,12 @@
     <!-- Evita que el sistema mate la app durante la generación -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Mantiene CPU/red vivos con la pantalla apagada durante descarga/generación -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Notificación de progreso del servicio en primer plano (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Poder excluir la app del ahorro de batería (MIUI la mata si no) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Telemetría en tiempo real hacia Supabase (opt-in desde la UI) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Detectar conectividad para reintentar la cola de telemetría -->
@@ -31,5 +37,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Descarga/generación en primer plano: sobrevive a pantalla apagada -->
+        <service
+            android:name=".WorkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

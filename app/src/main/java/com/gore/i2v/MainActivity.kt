@@ -97,6 +97,11 @@ class MainActivity : AppCompatActivity() {
     private var selectedBitmap: Bitmap? = null
     private var lastResultFile: File? = null
     private var savedGalleryUri: Uri? = null
+    private var genT0 = System.currentTimeMillis()
+    private var dlT0 = System.currentTimeMillis()
+
+    private val notifPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     // ------------------------------------------------------------- Colores
     private object C {
@@ -173,6 +178,161 @@ class MainActivity : AppCompatActivity() {
         refreshModelStatus()
         updateTelemetryStatus()
         TelemetryReporter.get(this).report(TelemetryReporter.get(this).appStartEvent())
+
+        // Permiso de notificaciones (Android 13+): notificación del servicio.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // ------------------------------------------- Trabajo en segundo plano
+
+    private val workListener = object : WorkBus.Listener {
+        override fun onLog(msg: String) = appendLog(msg)
+
+        override fun onDownloadProgress(p: ModelManager.DownloadProgress) {
+            val row = dlRows.getOrPut(p.fileName) {
+                val nameView = TextView(this@MainActivity).apply {
+                    text = p.fileName
+                    setTextColor(C.TEXT); textSize = 13f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                val metaView = TextView(this@MainActivity).apply {
+                    setTextColor(C.DIM); textSize = 11f
+                    typeface = Typeface.MONOSPACE
+                }
+                val bar = styledBar()
+                val col = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(8), 0, dp(2))
+                    addView(nameView)
+                    addView(metaView)
+                    addView(bar, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+                    ).apply { topMargin = dp(4) })
+                }
+                dlFileList.addView(col)
+                Triple(nameView, metaView, bar)
+            }
+            val (nameView, metaView, bar) = row
+            nameView.text = "▸ ${p.fileName}"
+            val doneMb = p.fileBytesRead / 1e6
+            val totalMb = if (p.fileBytesTotal > 0) p.fileBytesTotal / 1e6 else 0.0
+            val speedMb = p.bytesPerSec / 1e6
+            val etaSec = if (p.bytesPerSec > 0 && p.fileBytesTotal > 0)
+                (p.fileBytesTotal - p.fileBytesRead) / p.bytesPerSec else -1
+            metaView.text = if (totalMb > 0)
+                "%.0f / %.0f MB · %.1f MB/s · %s".format(doneMb, totalMb, speedMb, humanEta(etaSec))
+            else "%.0f MB · %.1f MB/s".format(doneMb, speedMb)
+            bar.progress =
+                if (p.fileBytesTotal > 0) (p.fileBytesRead * 1000 / p.fileBytesTotal).toInt() else 300
+            if (p.globalBytesTotal > 0) {
+                val gPct = (p.globalBytesRead * 1000 / p.globalBytesTotal).toInt()
+                dlGlobalBar.progress = gPct
+                val gEta = if (p.bytesPerSec > 0)
+                    (p.globalBytesTotal - p.globalBytesRead) / p.bytesPerSec else -1
+                dlGlobalText.text = "%.2f / %.2f GB · %.1f MB/s · faltan %s".format(
+                    p.globalBytesRead / 1e9, p.globalBytesTotal / 1e9, speedMb, humanEta(gEta),
+                )
+            }
+            if (p.fileIndex >= 0) {
+                dlTitleUpdate(p.fileIndex + 1, p.fileCount, (System.currentTimeMillis() - dlT0) / 1000)
+            }
+        }
+
+        override fun onDownloadDone(report: ModelManager.DownloadReport) {
+            appendLog(
+                "Descarga terminada: ${report.ok.size} OK · " +
+                    "${report.skipped.size} ya verificados · ${report.failed.size} fallos" +
+                    if (report.cancelled) " (cancelada — el progreso queda guardado)" else ""
+            )
+            backToCreate()
+            refreshModelStatus()
+            updateTelemetryStatus()
+        }
+
+        override fun onGenProgress(stage: String, frac: Float) {
+            genOverallBar.progress = (frac * 1000).toInt()
+            val elapsed = (System.currentTimeMillis() - genT0) / 1000
+            val eta = if (frac > 0.02f) (elapsed * (1 - frac) / frac).toLong() else -1
+            genOverallText.text =
+                "Etapa: $stage · ${(frac * 100).toInt()} % · ${elapsed} s · faltan ${humanEta(eta)}"
+            highlightStage(stage)
+        }
+
+        override fun onGenStage(st: Pipeline.StageStat) {
+            completeStage(st.name, st.ms, st.ok)
+            try {
+                val rep = TelemetryReporter.get(this@MainActivity)
+                rep.stageEvent(st.name, st.ms, st.invokeUs, st.peakTempC, st.backend, st.ok, st.note)
+            } catch (_: Exception) { }
+        }
+
+        override fun onGenDone(result: Pipeline.Result) {
+            appendLog(
+                "Listo en ${result.totalMs} ms · RSS pico ${result.peakRssMb} MB · " +
+                    "backend ${result.backend} · throttled=${result.throttled}"
+            )
+            try {
+                val rep = TelemetryReporter.get(this@MainActivity)
+                rep.report(rep.generationEvent(result, frames = 16, fps = 8))
+            } catch (_: Exception) { }
+            updateTelemetryStatus()
+            lastResultFile = result.outputFile
+            savedGalleryUri = null
+            saveButton.isEnabled = true
+            saveButton.text = "GUARDAR EN GALERÍA"
+            shareButton.isEnabled = false
+            statsText.text =
+                "%.1f s · RAM pico %d MB · %s · throttling: %s".format(
+                    result.totalMs / 1000.0, result.peakRssMb, result.backend,
+                    if (result.throttled) "sí" else "no",
+                )
+            videoPlayer.visibility = View.VISIBLE
+            previewImage.visibility = View.GONE
+            previewPlaceholder.visibility = View.GONE
+            videoPlayer.setVideoPath(result.outputFile.absolutePath)
+            videoPlayer.setOnPreparedListener { it.isLooping = true }
+            videoPlayer.start()
+            showScreen(create = false, download = false, generate = false, result = true)
+        }
+
+        override fun onGenError(message: String) {
+            appendLog("Error: $message")
+            TelemetryReporter.get(this@MainActivity).errorEvent("generation", message)
+            Toast.makeText(
+                this@MainActivity,
+                "La generación falló: $message",
+                Toast.LENGTH_LONG,
+            ).show()
+            backToCreate()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        WorkBus.listener = workListener
+        // Re-encancharse a un trabajo en curso o mostrar un resultado terminado
+        // mientras la app estaba cerrada / pantalla apagada.
+        when {
+            WorkBus.running && WorkBus.phase == "download" ->
+                showScreen(create = false, download = true, generate = false, result = false)
+            WorkBus.running && WorkBus.phase == "generate" ->
+                showScreen(create = false, download = false, generate = true, result = false)
+            !WorkBus.running && WorkBus.lastGenResult != null &&
+                resultPanel.visibility != View.VISIBLE -> {
+                workListener.onGenDone(WorkBus.lastGenResult!!)
+                WorkBus.lastGenResult = null
+            }
+        }
+    }
+
+    override fun onStop() {
+        WorkBus.listener = null
+        super.onStop()
     }
 
     // ------------------------------------------------------------------ UI
@@ -272,6 +432,26 @@ class MainActivity : AppCompatActivity() {
         settingsPanel.addView(telemetryStatusText, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
+        val batteryButton = styledButton(
+            "Proteger de la optimización de batería (MIUI la mata en segundo plano)",
+            C.SURFACE2, C.AMBER,
+        ).apply {
+            setOnClickListener {
+                try {
+                    startActivity(android.content.Intent(
+                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName"),
+                    ))
+                } catch (e: Exception) {
+                    startActivity(android.content.Intent(
+                        android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                    ))
+                }
+            }
+        }
+        settingsPanel.addView(batteryButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(10) })
 
         // ---- Preview (compartido por CREATE/GENERATE/RESULT) ----
         val previewFrame = FrameLayout(this).apply {
@@ -575,88 +755,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onDownloadClicked() {
+        if (WorkBus.running) return
+        dlT0 = System.currentTimeMillis()
         TelemetryReporter.get(this).uiEvent("download_models_click")
-        showScreen(create = false, download = true, generate = false, result = false)
         dlFileList.removeAllViews()
         dlRows.clear()
         dlCancelButton.isEnabled = true
         dlGlobalText.text = "Preparando descarga…"
-        val t0 = System.currentTimeMillis()
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            val report = modelManager.downloadAll(
-                onLog = { msg -> runOnUiThread { appendLog(msg) } },
-                onProgress = { p ->
-                    runOnUiThread {
-                        // Fila por archivo.
-                        val row = dlRows.getOrPut(p.fileName) {
-                            val nameView = TextView(this@MainActivity).apply {
-                                text = p.fileName
-                                setTextColor(C.TEXT); textSize = 13f
-                                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                            }
-                            val metaView = TextView(this@MainActivity).apply {
-                                setTextColor(C.DIM); textSize = 11f
-                                typeface = Typeface.MONOSPACE
-                            }
-                            val bar = styledBar()
-                            val col = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.VERTICAL
-                                setPadding(0, dp(8), 0, dp(2))
-                                addView(nameView)
-                                addView(metaView)
-                                addView(bar, LinearLayout.LayoutParams(
-                                    LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
-                                ).apply { topMargin = dp(4) })
-                            }
-                            dlFileList.addView(col)
-                            Triple(nameView, metaView, bar)
-                        }
-                        val (nameView, metaView, bar) = row
-                        nameView.text = "▸ ${p.fileName}"
-                        val doneMb = p.fileBytesRead / 1e6
-                        val totalMb = if (p.fileBytesTotal > 0) p.fileBytesTotal / 1e6 else 0.0
-                        val speedMb = p.bytesPerSec / 1e6
-                        val etaSec = if (p.bytesPerSec > 0 && p.fileBytesTotal > 0)
-                            (p.fileBytesTotal - p.fileBytesRead) / p.bytesPerSec else -1
-                        metaView.text = if (totalMb > 0)
-                            "%.0f / %.0f MB · %.1f MB/s · %s".format(
-                                doneMb, totalMb, speedMb, humanEta(etaSec)
-                            )
-                        else "%.0f MB · %.1f MB/s".format(doneMb, speedMb)
-                        bar.progress =
-                            if (p.fileBytesTotal > 0) (p.fileBytesRead * 1000 / p.fileBytesTotal).toInt() else 300
-
-                        // Barra global.
-                        if (p.globalBytesTotal > 0) {
-                            val gPct = (p.globalBytesRead * 1000 / p.globalBytesTotal).toInt()
-                            dlGlobalBar.progress = gPct
-                            val gEta = if (p.bytesPerSec > 0)
-                                (p.globalBytesTotal - p.globalBytesRead) / p.bytesPerSec else -1
-                            dlGlobalText.text = "%.2f / %.2f GB · %.1f MB/s · faltan %s".format(
-                                p.globalBytesRead / 1e9, p.globalBytesTotal / 1e9,
-                                speedMb, humanEta(gEta),
-                            )
-                        }
-                        val elapsed = (System.currentTimeMillis() - t0) / 1000
-                        if (p.fileIndex >= 0) {
-                            dlTitleUpdate(p.fileIndex + 1, p.fileCount, elapsed)
-                        }
-                    }
-                },
-            )
-            withContext(Dispatchers.Main) {
-                val secs = (System.currentTimeMillis() - t0) / 1000
-                appendLog(
-                    "Descarga terminada en ${secs} s: ${report.ok.size} OK · " +
-                        "${report.skipped.size} ya verificados · ${report.failed.size} fallos" +
-                        if (report.cancelled) " (cancelada)" else ""
-                )
-                backToCreate()
-                refreshModelStatus()
-                updateTelemetryStatus()
-            }
-        }
+        dlCounterText.text = ""
+        showScreen(create = false, download = true, generate = false, result = false)
+        // El trabajo corre en WorkService (primer plano + wake lock): sobrevive
+        // a pantalla apagada y a salir de la app.
+        WorkService.start(this, "download")
     }
 
     private fun dlTitleUpdate(index: Int, count: Int, elapsedSec: Long) {
@@ -706,7 +816,8 @@ class MainActivity : AppCompatActivity() {
             refreshModelStatus()
             return
         }
-        showScreen(create = false, download = false, generate = true, result = false)
+        if (WorkBus.running) return
+        genT0 = System.currentTimeMillis()
         for ((nameView, timeView, bar) in stageRows) {
             nameView.setTextColor(C.DIM)
             timeView.text = "—"
@@ -714,78 +825,28 @@ class MainActivity : AppCompatActivity() {
             bar.progress = 0
         }
         genOverallBar.progress = 0
-        genOverallText.text = "Iniciando…"
-        val t0 = System.currentTimeMillis()
+        genOverallText.text = "Guardando imagen y arrancando…"
+        showScreen(create = false, download = false, generate = true, result = false)
 
         lifecycleScope.launch(Dispatchers.IO) {
+            // La imagen se guarda en disco para que el servicio la use aunque
+            // la actividad muera (pantalla apagada, salir de la app).
             try {
-                val reporter = TelemetryReporter.get(this@MainActivity)
-                reporter.uiEvent(
+                File(filesDir, "pending_input.png").outputStream().use {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                TelemetryReporter.get(this@MainActivity).uiEvent(
                     "generate_click",
                     JSONObject().put("frames", 16).put("fps", 8)
                         .put("img_w", bmp.width).put("img_h", bmp.height),
                 )
-                val pipeline = Pipeline(
-                    modelManager.modelsDir,
-                    onProgress = { stage, frac ->
-                        runOnUiThread {
-                            genOverallBar.progress = (frac * 1000).toInt()
-                            val elapsed = (System.currentTimeMillis() - t0) / 1000
-                            val eta = if (frac > 0.02f)
-                                (elapsed * (1 - frac) / frac).toLong() else -1
-                            genOverallText.text =
-                                "Etapa: $stage · ${(frac * 100).toInt()} % · ${elapsed} s · faltan ${humanEta(eta)}"
-                            highlightStage(stage)
-                        }
-                    },
-                    onStage = { st ->
-                        reporter.stageEvent(
-                            st.name, st.ms, st.invokeUs, st.peakTempC, st.backend, st.ok, st.note
-                        )
-                        runOnUiThread { completeStage(st.name, st.ms, st.ok) }
-                    },
-                )
-                val result = pipeline.generate(bmp)
                 withContext(Dispatchers.Main) {
-                    appendLog(
-                        "Listo en ${result.totalMs} ms · RSS pico ${result.peakRssMb} MB · " +
-                            "backend ${result.backend} · throttled=${result.throttled}"
-                    )
-                    reporter.report(reporter.generationEvent(result, frames = 16, fps = 8))
-                    updateTelemetryStatus()
-                    android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed({ updateTelemetryStatus() }, 3_000)
-                    lastResultFile = result.outputFile
-                    savedGalleryUri = null
-                    saveButton.isEnabled = true
-                    shareButton.isEnabled = false
-                    statsText.text =
-                        "%.1f s · RAM pico %d MB · %s · throttling: %s".format(
-                            result.totalMs / 1000.0, result.peakRssMb, result.backend,
-                            if (result.throttled) "sí" else "no",
-                        )
-                    videoPlayer.visibility = View.VISIBLE
-                    previewImage.visibility = View.GONE
-                    previewPlaceholder.visibility = View.GONE
-                    videoPlayer.setVideoPath(result.outputFile.absolutePath)
-                    videoPlayer.setOnPreparedListener { it.isLooping = true }
-                    videoPlayer.start()
-                    showScreen(create = false, download = false, generate = false, result = true)
+                    WorkService.start(this@MainActivity, "generate")
                 }
             } catch (e: Throwable) {
-                // Throwable y no Exception: los errores nativos (UnsatisfiedLinkError…)
-                // también deben quedar registrados, nunca tumbar la app.
-                Log.e(tag, "Error de generación", e)
-                TelemetryReporter.get(this@MainActivity)
-                    .errorEvent("generation", e.message ?: e.javaClass.simpleName)
+                Log.e(tag, "Error preparando generación", e)
                 withContext(Dispatchers.Main) {
                     appendLog("Error: ${e.message ?: e.javaClass.simpleName}")
-                    genOverallText.text = "ERROR: ${e.message ?: e.javaClass.simpleName}"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "La generación falló — revisa el registro técnico",
-                        Toast.LENGTH_LONG,
-                    ).show()
                     backToCreate()
                 }
             }

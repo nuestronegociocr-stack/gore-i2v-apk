@@ -17,12 +17,12 @@ import java.security.MessageDigest
  *  1. Release `models-latest` de GitHub (canonical).
  *  2. Drive (manifiesto v3, respaldo).
  *
- * El denoiser de 2.3 GB viaja partido (part00 + part01, límite de 2 GB por
- * asset de GitHub) y se reensambla en el teléfono; el SHA-256 se verifica
- * sobre el archivo YA reensamblado.
+ * DESCARGAS REANUDABLES: si el proceso se interrumpe (pantalla apagada,
+ * app cerrada, batería), la siguiente pasada continúa donde quedó usando
+ * peticiones HTTP Range — nada se vuelve a bajar desde cero.
  *
- * Solo se aceptan archivos de modelo (`*.tflite`, `*.tflite.partNN`): los
- * documentos y scripts que convivan en el manifiesto se ignoran.
+ * El denoiser de 2.3 GB viaja partido (part00 + part01) y se reensambla en
+ * el teléfono; el SHA-256 se verifica sobre el archivo YA reensamblado.
  */
 class ModelManager(private val context: Context) {
 
@@ -104,7 +104,8 @@ class ModelManager(private val context: Context) {
 
     /**
      * Descarga los modelos desde el manifiesto público y verifica SHA-256.
-     * Llamar desde un hilo de trabajo. Soporta cancelación vía [cancelRequested].
+     * Reanudable: los chunks `.part` y `.chunkN` persisten entre intentos.
+     * Llamar desde un hilo de trabajo. Cancelable vía [cancelRequested].
      */
     fun downloadAll(
         onLog: (String) -> Unit,
@@ -165,7 +166,7 @@ class ModelManager(private val context: Context) {
         }
 
         // Agrupar partes: "xxx.tflite.partNN" pertenecen al "xxx.tflite" final.
-        val finals = LinkedHashMap<String, MutableList<Job>>()  // finalName -> parts (o [itself])
+        val finals = LinkedHashMap<String, MutableList<Job>>()
         for (j in jobs) {
             val m = Regex("""(.+\.tflite)\.part(\d+)""").matchEntire(j.name)
             if (m != null) {
@@ -175,7 +176,6 @@ class ModelManager(private val context: Context) {
             }
         }
 
-        var globalRead = 0L
         val globalTotal = finals.values.sumOf { parts ->
             parts.sumOf { it.entry.optLong("bytes", 0L) }
         }
@@ -190,8 +190,9 @@ class ModelManager(private val context: Context) {
             }
             idx++
             val target = File(modelsDir, finalName)
-            val expectedSha = parts[0].entry.optString("sha256", "")
-            val expectedBytes = parts[0].entry.optLong("bytes", 0L)
+            val entry = parts[0].entry
+            val expectedSha = entry.optString("sha256", "")
+            val expectedBytes = entry.optLong("bytes", 0L)
 
             // ¿Ya presente y verificado?
             if (target.exists() && expectedSha.isNotEmpty() && sha256(target) == expectedSha) {
@@ -201,52 +202,73 @@ class ModelManager(private val context: Context) {
                 continue
             }
 
+            val partSources: List<Pair<String, String>> =
+                entry.optJSONArray("parts")?.let { arr ->
+                    (0 until arr.length()).map { arr.getString(it) to "" }
+                } ?: parts.map { it.entry.optString("url", "") to it.entry.optString("id", "") }
+
             val tmpFinal = File(modelsDir, "$finalName.part")
             try {
-                var readThis = 0L
                 val speed = SpeedMeter()
-                // Fuentes por parte: campo "parts" (URLs) del manifiesto, o la
-                // entrada única (url/id). El sha256/bytes del manifiesto son los
-                // del archivo FINAL reensamblado.
-                val entry = parts[0].entry
-                val partSources: List<Pair<String, String>> =
-                    entry.optJSONArray("parts")?.let { arr ->
-                        (0 until arr.length()).map { arr.getString(it) to "" }
-                    } ?: parts.map { it.entry.optString("url", "") to it.entry.optString("id", "") }
-                for ((pIdx, src) in partSources.withIndex()) {
-                    if (cancelRequested) throw java.util.concurrent.CancellationException("cancelado")
-                    val partTmp = File(modelsDir, "$finalName.chunk$pIdx")
-                    val partName =
-                        if (partSources.size > 1) "$finalName [parte ${pIdx + 1}/${partSources.size}]" else finalName
-                    onLog("Descargando $partName …")
-                    val cb: (Long, Long) -> Unit = { read, total ->
-                        onProgress(
-                            DownloadProgress(
-                                fileName = finalName,
-                                fileIndex = idx - 1,
-                                fileCount = count,
-                                fileBytesRead = read,
-                                fileBytesTotal = if (expectedBytes > 0) expectedBytes else total,
-                                bytesPerSec = speed.update(read),
-                                globalBytesRead = globalRead + read,
-                                globalBytesTotal = globalTotal,
-                            )
+                fun progressCb(read: Long, total: Long): Unit {
+                    onProgress(
+                        DownloadProgress(
+                            fileName = finalName,
+                            fileIndex = idx - 1,
+                            fileCount = count,
+                            fileBytesRead = read,
+                            fileBytesTotal = if (expectedBytes > 0) expectedBytes else total,
+                            bytesPerSec = speed.update(read),
+                            globalBytesRead = totalBytes + read,
+                            globalBytesTotal = globalTotal,
                         )
-                    }
-                    val (url, id) = src
-                    when {
-                        url.isNotEmpty() -> downloadUrl(url, partTmp, cb)
-                        id.isNotEmpty() -> downloadDrive(id, partTmp, cb)
-                        else -> throw IllegalStateException("entrada sin «url» ni «id»")
-                    }
-                    // Concatenar al archivo final temporal.
-                    FileOutputStream(tmpFinal, pIdx > 0).use { out ->
-                        partTmp.inputStream().use { it.copyTo(out) }
-                    }
-                    partTmp.delete()
+                    )
                 }
 
-                // Verificación: tamaño + SHA-256 del archivo final completo.
+                if (partSources.size == 1) {
+                    // Archivo simple: reanudable directo a tmpFinal. Si tmpFinal
+                    // ya está completo y verificado, se promueve sin descargar.
+                    if (!(tmpFinal.exists() && expectedSha.isNotEmpty() && sha256(tmpFinal) == expectedSha)) {
+                        onLog("Descargando $finalName …")
+                        val (url, id) = partSources[0]
+                        when {
+                            url.isNotEmpty() -> downloadUrl(url, tmpFinal, ::progressCb)
+                            id.isNotEmpty() -> downloadDrive(id, tmpFinal, ::progressCb)
+                            else -> throw IllegalStateException("entrada sin «url» ni «id»")
+                        }
+                    } else {
+                        onLog("$finalName: descarga previa completa — verificando")
+                    }
+                } else {
+                    // Multiparte: cada chunk se reanuda por separado (Range/416)
+                    // y solo se borran tras la verificación final.
+                    val chunks = partSources.indices.map { File(modelsDir, "$finalName.chunk$it") }
+                    for ((pIdx, src) in partSources.withIndex()) {
+                        if (cancelRequested) throw java.util.concurrent.CancellationException("cancelado")
+                        val chunk = chunks[pIdx]
+                        val resumed = chunk.exists() && chunk.length() > 0
+                        val partName =
+                            "$finalName [parte ${pIdx + 1}/${partSources.size}]" +
+                                if (resumed) " — reanudando desde ${chunk.length() / 1024 / 1024} MB" else ""
+                        onLog("Descargando $partName …")
+                        val cb: (Long, Long) -> Unit = { read, total -> progressCb(read, total) }
+                        val (url, id) = src
+                        when {
+                            url.isNotEmpty() -> downloadUrl(url, chunk, cb)
+                            id.isNotEmpty() -> downloadDrive(id, chunk, cb)
+                            else -> throw IllegalStateException("entrada sin «url» ni «id»")
+                        }
+                    }
+                    // Reensamblado desde cero (determinista, rápido: solo I/O).
+                    tmpFinal.delete()
+                    FileOutputStream(tmpFinal).use { out ->
+                        for (chunk in chunks) {
+                            chunk.inputStream().use { it.copyTo(out, 1024 * 1024) }
+                        }
+                    }
+                }
+
+                // Verificación común: tamaño + SHA-256 del archivo final.
                 if (expectedBytes > 0 && tmpFinal.length() != expectedBytes) {
                     tmpFinal.delete()
                     failed += finalName
@@ -265,19 +287,18 @@ class ModelManager(private val context: Context) {
                     tmpFinal.copyTo(target, overwrite = true)
                     tmpFinal.delete()
                 }
+                // Limpiar chunks solo tras verificación exitosa.
+                partSources.indices.forEach { File(modelsDir, "$finalName.chunk$it").delete() }
                 ok += finalName
                 totalBytes += target.length()
-                globalRead += target.length()
                 onLog("$finalName: OK y verificado (${String.format("%.2f", target.length() / 1e9)} GB)")
             } catch (e: java.util.concurrent.CancellationException) {
-                tmpFinal.delete()
-                onLog("Descarga cancelada")
+                onLog("Descarga cancelada (el progreso queda guardado para reanudar)")
                 emit(totalBytes, "cancelado")
                 return DownloadReport(ok, failed, skipped, cancelled = true)
             } catch (e: Exception) {
-                tmpFinal.delete()
                 failed += finalName
-                onLog("$finalName: ${e.message}")
+                onLog("$finalName: ${e.message} (se reanudará en el próximo intento)")
             }
         }
         emit(totalBytes, if (failed.isEmpty()) null else "fallos: ${failed.joinToString(",")}")
@@ -307,7 +328,43 @@ class ModelManager(private val context: Context) {
         open(url).inputStream.bufferedReader().use { it.readText() }
 
     /**
-     * Descarga un archivo público de Drive (id) a [dest], con progreso (leído, total).
+     * Descarga reanudable con HTTP Range. Si [dest] tiene bytes, pide solo el
+     * resto (206). Un 200 = el servidor no soporta Range → se reinicia limpio.
+     * Un 416 = el archivo local ya está completo.
+     */
+    private fun downloadUrl(url: String, dest: File, onBytes: (Long, Long) -> Unit) {
+        var offset = if (dest.exists()) dest.length() else 0L
+        val conn = open(url)
+        try {
+            if (offset > 0) conn.setRequestProperty("Range", "bytes=$offset-")
+            when (conn.responseCode) {
+                200 -> if (offset > 0) { dest.delete(); offset = 0 }
+                206 -> { /* reanudación correcta */ }
+                416 -> return  // ya está completo
+                else -> throw IllegalStateException("HTTP ${conn.responseCode} en ${url.substringAfterLast('/')}")
+            }
+            val remaining = conn.contentLengthLong
+            val total = if (remaining > 0) remaining + offset else 0L
+            conn.inputStream.use { inp ->
+                FileOutputStream(dest, offset > 0).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var read = offset
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        read += n
+                        onBytes(read, total)
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Descarga reanudable desde Drive (id) con la misma semántica Range/206/416.
      * Maneja el intersticial de confirmación de archivos grandes.
      */
     private fun downloadDrive(id: String, dest: File, onBytes: (Long, Long) -> Unit) {
@@ -323,37 +380,20 @@ class ModelManager(private val context: Context) {
                 url = "https://drive.google.com/uc?export=download&confirm=$token&id=$id"
                 conn = open(url)
             }
-            val total = conn.contentLengthLong
-            conn.inputStream.use { inp ->
-                FileOutputStream(dest).use { out ->
-                    val buf = ByteArray(256 * 1024)
-                    var read = 0L
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        read += n
-                        onBytes(read, total)
-                    }
-                }
+            var offset = if (dest.exists()) dest.length() else 0L
+            if (offset > 0) conn.setRequestProperty("Range", "bytes=$offset-")
+            when (conn.responseCode) {
+                200 -> if (offset > 0) { dest.delete(); offset = 0 }
+                206 -> { }
+                416 -> return
+                else -> throw IllegalStateException("HTTP ${conn.responseCode} en Drive/$id")
             }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    /** Descarga directa por URL (GitHub Releases u otro CDN) con progreso (leído, total). */
-    private fun downloadUrl(url: String, dest: File, onBytes: (Long, Long) -> Unit) {
-        val conn = open(url)
-        try {
-            if (conn.responseCode != 200) {
-                throw IllegalStateException("HTTP ${conn.responseCode} en ${url.substringAfterLast('/')}")
-            }
-            val total = conn.contentLengthLong
+            val remaining = conn.contentLengthLong
+            val total = if (remaining > 0) remaining + offset else 0L
             conn.inputStream.use { inp ->
-                FileOutputStream(dest).use { out ->
+                FileOutputStream(dest, offset > 0).use { out ->
                     val buf = ByteArray(256 * 1024)
-                    var read = 0L
+                    var read = offset
                     while (true) {
                         val n = inp.read(buf)
                         if (n < 0) break
@@ -409,15 +449,11 @@ class ModelManager(private val context: Context) {
     }
 
     companion object {
-        /**
-         * Manifiesto canónico: Release `models-latest` (GitHub).
-         */
+        /** Manifiesto canónico: Release `models-latest` (GitHub). */
         const val MANIFEST_URL =
             "https://github.com/nuestronegociocr-stack/gore-i2v-apk/releases/download/models-latest/models_manifest.json"
 
-        /**
-         * Respaldo: copia v3 del manifiesto en Drive (enlace público).
-         */
+        /** Respaldo: copia v3 del manifiesto en Drive (enlace público). */
         const val MANIFEST_URL_FALLBACK =
             "https://drive.google.com/uc?export=download&id=1sjOdAMCq-bF4EH7Jne1jaVOjDKFD9Sm9"
     }
