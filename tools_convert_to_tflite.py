@@ -158,49 +158,6 @@ def _int8_recipe():
         granularity=qa.Granularity.CHANNELWISE))
 
 
-def _preserve_norm_composites():
-    """
-    Las normas (layer_norm/group_norm) deben llegar al convertidor como ops
-    COMPOSITE: con enable_composite_direct_lowering LiteRT las baja a ops
-    TFLite nativas. Si se descomponen a tf.Mean/tf.SquaredDifference, el
-    convertidor las emite como CUSTOM OPS inexecutables (bloqueo de Gate V8).
-    litert-torch expone remove_pre_convert_decomp / remove_pre_lower_decomp
-    para retirar esas descomposiciones de sus tablas.
-    """
-    import torch
-
-    ops = []
-    # group_norm SÍ se descompone: su forma descompuesta legaliza bien (VAEs)
-    # y NO existe lowering directo para aten.group_norm.default.
-    # layer_norm/rms_norm se conservan como composite (lowering directo existe
-    # para layer_norm; su descomposición producía tf.Mean/SquaredDifference).
-    for name in ("layer_norm", "rms_norm"):
-        op = getattr(torch.ops.aten, name, None)
-        if op is not None and hasattr(op, "default"):
-            ops.append(op.default)
-
-    from litert_torch import fx_infra
-    d = fx_infra.decomp
-    removed = []
-    for op in ops:
-        for fn in ("remove_pre_convert_decomp", "remove_pre_lower_decomp"):
-            try:
-                getattr(d, fn)(op)
-                removed.append(f"{op}:{fn}")
-            except (KeyError, ValueError):
-                pass
-    log(f"  [normas] descomposiciones retiradas para preservar composites: {len(removed)}")
-
-    def _restore():
-        for name in ("layer_norm", "group_norm", "native_group_norm", "rms_norm"):
-            op = getattr(torch.ops.aten, name, None)
-            if op is not None and hasattr(op, "default"):
-                for fn in ("add_pre_convert_decomp", "add_pre_lower_decomp"):
-                    pass  # la restauración exacta no es necesaria: proceso efímero
-
-    return _restore
-
-
 def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
     """
     Fase EXPORT (proceso con torch): Torch → LiteRT fp32 a DISCO.
