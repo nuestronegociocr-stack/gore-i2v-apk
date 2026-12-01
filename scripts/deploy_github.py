@@ -179,9 +179,15 @@ def main() -> int:
                         token, {"encrypted_value": sealed, "key_id": pk["key_id"]})
             log(f"secret {name}: {'✓' if st in (201, 204) else f'✗ ({st})'}")
 
-    # 4) Disparar convert-models
-    st, _ = req("POST", f"{API}/repos/{login}/{args.repo_name}/actions/workflows/convert-models.yml/dispatches",
-                token, {"ref": "main", "inputs": {"quant_mode": "w8a16", "stage": "all"}})
+    # 4) Disparar convert-models (retry: GitHub tarda unos segundos en indexar
+    #    los workflows recién pusheados → 404 transitorio)
+    for attempt in range(1, 7):
+        st, _ = req("POST", f"{API}/repos/{login}/{args.repo_name}/actions/workflows/convert-models.yml/dispatches",
+                    token, {"ref": "main", "inputs": {"quant_mode": "w8a16", "stage": "all"}})
+        if st in (200, 201, 204):
+            break
+        log(f"dispatch intento {attempt} → {st} (indexación de workflow); reintentando en 15 s …")
+        time.sleep(15)
     if st not in (200, 201, 204):
         log(f"dispatch falló ({st})")
         return 7
