@@ -168,12 +168,13 @@ def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
     """
     import litert_torch as lt
 
-    log(f"Exportando {kind} → LiteRT fp32 (lightweight, a disco) ...")
+    log(f"Exportando {kind} → LiteRT fp32 (lightweight + V2, a disco) ...")
     lt.convert(module, sample_args,
                enable_x64=True,
-               lightweight_conversion=True,
-               delete_in_memory_params=True,
-               output_file_path=out_path)
+               use_v2=True,               # pipeline C++: escribe el .tflite
+               lightweight_conversion=True,  # directo a output_file_path
+               delete_in_memory_params=True,  # sin materializar bytes ni
+               output_file_path=out_path)     # to_bytes() → sin OOM/2GB
     log(f"LiteRT fp32 en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 
