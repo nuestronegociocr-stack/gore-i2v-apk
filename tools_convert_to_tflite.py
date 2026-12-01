@@ -39,7 +39,7 @@ import quant_math as qm  # noqa: E402
 # ---------------------------------------------------------------------------
 LIGHTNING_REPO = "ByteDance/AnimateDiff-Lightning"
 LIGHTNING_2STEP = "animatediff_lightning_2step_diffusers.safetensors"
-SD15_REPO = "runwayml/stable-diffusion-v1-5"
+SD15_REPO = "stable-diffusion-v1-5/stable-diffusion-v1-5"   # mirror oficial vivo (runwayml quedó en puntero LFS)
 MOTION_ADAPTER = "guoyww/animatediff-motion-adapter-v1-5-2"
 
 STAGES = {

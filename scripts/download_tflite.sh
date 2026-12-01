@@ -24,10 +24,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+HDR="$ROOT/app/src/main/cpp/third_party/tflite/headers/tensorflow/lite/c/c_api.h"
+SO="$ROOT/app/src/main/jniLibs/arm64-v8a/libtensorflowlite_jni.so"
+
+# Offline-first: los binarios verificados ya viven en el repo (3.3 MB .so +
+# headers). Solo se descarga si faltan (rate-limit 429 de Maven en runners).
+if [ -f "$HDR" ] && [ -f "$SO" ]; then
+  echo "[tflite] ya presente en el repo (offline) — nada que descargar."
+  echo "[tflite] OK."
+  exit 0
+fi
+
 echo "[tflite] Descargando AAR ${TFLITE_VERSION} ..."
-if ! curl -fL --retry 2 "$AAR_URL" -o "$TMP/tflite.aar"; then
+if ! curl -fL --retry 5 --retry-delay 10 --retry-all-errors "$AAR_URL" -o "$TMP/tflite.aar"; then
   echo "[tflite] fuente principal caída — probando Google Maven ..."
-  curl -fL --retry 2 "$AAR_URL_FALLBACK" -o "$TMP/tflite.aar"
+  curl -fL --retry 5 --retry-delay 10 --retry-all-errors "$AAR_URL_FALLBACK" -o "$TMP/tflite.aar"
 fi
 
 echo "[tflite] Extrayendo headers C API (incluidos en el AAR) ..."
