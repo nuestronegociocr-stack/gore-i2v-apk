@@ -135,6 +135,7 @@ def export_denoiser_onnx(unet, out_path: str) -> None:
                       "encoder_hidden_states": {0: "batch"},
                       "denoiser_output": {0: "batch"}},
         opset_version=17,
+        dynamo=False,  # exportador legacy: sin onnxscript, semántica dynamic_axes
     )
     log(f"ONNX en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
@@ -163,7 +164,7 @@ def export_vae_onnx(out_dir: str) -> tuple[str, str]:
     torch.onnx.export(EncWrap(vae), (torch.randn(*qm.IMG_SHAPE),), enc_path,
                       input_names=["image"], output_names=["latent"],
                       dynamic_axes={"image": {0: "batch"}, "latent": {0: "batch"}},
-                      opset_version=17)
+                      opset_version=17, dynamo=False)
 
     dec_path = os.path.join(out_dir, "vae_decoder.onnx")
     log("Exportando VAE-Decoder: (1,4,64,64) → (1,3,512,512) ...")
@@ -179,7 +180,7 @@ def export_vae_onnx(out_dir: str) -> tuple[str, str]:
     torch.onnx.export(DecWrap(vae), (torch.randn(*qm.LATENT_FRAME_SHAPE),), dec_path,
                       input_names=["latent"], output_names=["image"],
                       dynamic_axes={"latent": {0: "batch"}, "image": {0: "batch"}},
-                      opset_version=17)
+                      opset_version=17, dynamo=False)
     return enc_path, dec_path
 
 
