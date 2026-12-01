@@ -170,7 +170,11 @@ def _preserve_norm_composites():
     import torch
 
     ops = []
-    for name in ("layer_norm", "group_norm", "native_group_norm", "rms_norm"):
+    # group_norm SÍ se descompone: su forma descompuesta legaliza bien (VAEs)
+    # y NO existe lowering directo para aten.group_norm.default.
+    # layer_norm/rms_norm se conservan como composite (lowering directo existe
+    # para layer_norm; su descomposición producía tf.Mean/SquaredDifference).
+    for name in ("layer_norm", "rms_norm"):
         op = getattr(torch.ops.aten, name, None)
         if op is not None and hasattr(op, "default"):
             ops.append(op.default)
