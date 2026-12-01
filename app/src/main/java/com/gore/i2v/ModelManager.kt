@@ -265,7 +265,7 @@ class ModelManager(context: Context) {
          * Sustituido por el ID real tras la publicación (ver README).
          */
         const val MANIFEST_URL =
-            "https://drive.google.com/uc?export=download&id=1tRWiaINwOsm8emWn1P11RJ4vGruhfsIH"
+            "https://drive.google.com/uc?export=download&id=1SbTM5KR8RugvS1om4pWr4ijmUys4gUbr"
 
         /**
          * Respaldo: manifiesto publicado por CI (convert-models.yml) en el
