@@ -91,14 +91,11 @@ class ModelManager(private val context: Context) {
 
         fun emit(bytes: Long, error: String?) {
             try {
-                val r = TelemetryReporter.get(context)
-                r.report(
-                    r.downloadEvent(
-                        ok = failed.isEmpty(),
-                        source = "github-releases+drive",
-                        filesOk = ok.size, filesFailed = failed.size, filesSkipped = skipped.size,
-                        bytes = bytes, ms = System.currentTimeMillis() - t0, error = error,
-                    ),
+                TelemetryReporter.get(context).downloadEvent(
+                    ok = failed.isEmpty(),
+                    source = "github-releases+drive",
+                    filesOk = ok.size, filesFailed = failed.size, filesSkipped = skipped.size,
+                    bytes = bytes, ms = System.currentTimeMillis() - t0, error = error,
                 )
             } catch (e: Exception) {
                 Log.w("GoreI2V", "Telemetría descarga: ${e.message}")
