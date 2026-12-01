@@ -9,7 +9,9 @@ litert-torch==0.10.0
 # tf-nightly: provee tensorflow.lite.python.convert.convert_mlir_bytecode,
 # requerido por el pipeline V2 de litert-torch (conversión directa a disco,
 # sin materializar el flatbuffer completo → evita el límite de 2GB/OOM).
-tf-nightly
+# ANCLADO a la fecha del release de litert-torch 0.10.0 (2026-10-20):
+# el dialecto MLIR del bytecode debe coincidir con el convertidor.
+tf-nightly==2.23.0.dev20261019
 diffusers==0.27.2
 huggingface_hub==0.25.2
 safetensors==0.4.5
