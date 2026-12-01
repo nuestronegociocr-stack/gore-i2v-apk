@@ -258,8 +258,10 @@ def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
         ("CONV_2D+DEPTHWISE+FC+CONV_2D_TRANSPOSE", rules),
         ("CONV_2D+FC", [{**base, "operation": op} for op in (
             TFLOperationName.CONV_2D, TFLOperationName.FULLY_CONNECTED)]),
-        ("FC", [{**base, "operation": TFLOperationName.FULLY_CONNECTED}]),
+        # CONV_2D-solo ANTES de FC-solo: si el bug de axis solo aparece al
+        # combinar ops, los convs (la masa del UNet) sí entran a INT8.
         ("CONV_2D", [{**base, "operation": TFLOperationName.CONV_2D}]),
+        ("FC", [{**base, "operation": TFLOperationName.FULLY_CONNECTED}]),
     ]
     q = None
     used = None

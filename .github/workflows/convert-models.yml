@@ -128,6 +128,21 @@ jobs:
           path: models_out/
           retention-days: 30
 
+      - name: "Trocear assets >2 GB (límite de GitHub Releases) y preparar dist_models"
+        run: |
+          set -e
+          mkdir -p dist_models
+          cp models_out/*.tflite models_out/models_manifest.json dist_models/
+          cd dist_models
+          for f in *.tflite; do
+            sz=$(stat -c%s "$f")
+            if [ "$sz" -gt 1900000000 ]; then
+              split -b 1900m -d "$f" "$f.part"
+              rm "$f"
+              echo "Reensamblar $f:  cat $f.part* > $f   (SHA-256 verificable en models_manifest.json)" >> LEEME_reensamblar.txt
+            fi
+          done
+          ls -la
       - name: Publicar Release (tag estable, idempotente)
         uses: softprops/action-gh-release@v2
         with:
@@ -142,9 +157,11 @@ jobs:
 
             Verificación: gate V8 (LiteRT formas exactas + salidas finitas) y SHA-256
             en models_manifest.json. Contrato tensorial en docs/BLUEPRINT_REPRODUCIBILIDAD.md §1.1.
+
+            Si un archivo .tflite viene troceado (.part00, .part01…), reensamblar con
+            `cat archivo.tflite.part* > archivo.tflite` (ver LEEME_reensamblar.txt).
           files: |
-            models_out/*.tflite
-            models_out/models_manifest.json
+            dist_models/*
           fail_on_unmatched_files: true
           overwrite_files: true
           make_latest: false
