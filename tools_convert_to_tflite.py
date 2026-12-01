@@ -248,7 +248,12 @@ def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
         TFLOperationName.CONV_2D_TRANSPOSE,
     )]
     with open(fp32_path, "rb") as f:
-        raw = f.read()
+        # mmap: el OS pagina el flatbuffer de 3.4 GB en vez de duplicarlo en RAM
+        import mmap
+        try:
+            raw = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        except ValueError:
+            raw = f.read()
     op_sets = [
         ("CONV_2D+DEPTHWISE+FC+CONV_2D_TRANSPOSE", rules),
         ("CONV_2D+FC", [{**base, "operation": op} for op in (

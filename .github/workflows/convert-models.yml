@@ -97,6 +97,14 @@ jobs:
             python3 tools_convert_to_tflite.py --stage vae-dec --quant "$QUANT_MODE" --out-dir models_out --phase export
           fi
 
+      - name: "Preparar swap 8 GB (la cuantización del denoiser de 3.4 GB necesita RAM virtual)"
+        run: |
+          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: "Fase 2: cuantización INT8 (ai-edge-quantizer, proceso sin torch)"
         run: |
           python3 tools_convert_to_tflite.py \
