@@ -193,7 +193,7 @@ class MainActivity : AppCompatActivity() {
             text = "GORE I2V"
             setTextColor(C.TEXT)
             textSize = 26f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BLACK)
+            typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val settingsGear = styledButton("⚙", C.SURFACE2, C.TEXT).apply {
