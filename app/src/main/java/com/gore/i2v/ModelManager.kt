@@ -252,8 +252,9 @@ class ModelManager(context: Context) {
     /** Memoria disponible (MemAvailable) en MB, o -1 si no se puede leer. */
     fun memAvailableMb(): Long {
         return try {
-            File("/proc/meminfo").useLines().firstOrNull { it.startsWith("MemAvailable") }
-                ?.split("\\s+".toRegex())?.getOrNull(1)?.toLongOrNull() ?: -1
+            File("/proc/meminfo").bufferedReader().useLines { seq ->
+                seq.firstOrNull { l -> l.startsWith("MemAvailable") }
+            }?.split("\\s+".toRegex())?.getOrNull(1)?.toLongOrNull() ?: -1
         } catch (_: Exception) {
             -1
         }

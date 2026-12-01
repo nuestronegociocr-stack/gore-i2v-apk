@@ -94,6 +94,19 @@ def download_checkpoint(cache_dir: str) -> str:
     return path
 
 
+def hf_load_retry(loader, *args, **kwargs):
+    """from_pretrained con 1 reintento purgando la cache HF (descargas corruptas)."""
+    import shutil
+    for attempt in (1, 2):
+        try:
+            return loader(*args, **kwargs)
+        except Exception as e:
+            if attempt == 2:
+                raise
+            log(f"AVISO carga falló ({type(e).__name__}: {e}) — purgando cache HF y reintentando ...")
+            shutil.rmtree(os.path.expanduser("~/.cache/huggingface/hub"), ignore_errors=True)
+
+
 def build_unet_motion(ckpt: str):
     """
     UNet SD1.5 + módulo temporal AnimateDiff con pesos destilados Lightning
@@ -103,9 +116,9 @@ def build_unet_motion(ckpt: str):
     from diffusers import MotionAdapter, UNetMotionModel, UNet2DConditionModel
 
     log("Cargando UNet SD1.5 + motion adapter ...")
-    unet2d = UNet2DConditionModel.from_pretrained(SD15_REPO, subfolder="unet",
-                                                  torch_dtype=torch.float32)
-    adapter = MotionAdapter.from_pretrained(MOTION_ADAPTER)
+    unet2d = hf_load_retry(UNet2DConditionModel.from_pretrained, SD15_REPO,
+                           subfolder="unet", torch_dtype=torch.float32)
+    adapter = hf_load_retry(MotionAdapter.from_pretrained, MOTION_ADAPTER)
     unet = UNetMotionModel.from_unet2d(unet2d, motion_adapter=adapter)
     if str(ckpt).endswith(".safetensors"):
         from safetensors.torch import load_file as _st_load
@@ -150,8 +163,8 @@ def export_vae_onnx(out_dir: str) -> tuple[str, str]:
     from diffusers import AutoencoderKL
 
     log("Cargando VAE SD1.5 ...")
-    vae = AutoencoderKL.from_pretrained(SD15_REPO, subfolder="vae",
-                                        torch_dtype=torch.float32)
+    vae = hf_load_retry(AutoencoderKL.from_pretrained, SD15_REPO,
+                        subfolder="vae", torch_dtype=torch.float32)
     vae.eval()
 
     enc_path = os.path.join(out_dir, "vae_encoder.onnx")

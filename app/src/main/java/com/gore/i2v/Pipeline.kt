@@ -207,10 +207,10 @@ class Pipeline(
 
     companion object {
         private const val IMG_SIDE = 512
+        private const val NUM_FRAMES = 16
         private const val LATENT_FRAME = 4 * 64 * 64        // 16_384
         private const val LATENT_VIDEO = 4 * NUM_FRAMES * 64 * 64  // 262_144
         private const val FRAME_ELEMS = 3 * IMG_SIDE * IMG_SIDE    // 786_432
-        private const val NUM_FRAMES = 16
         private const val FPS = 8
         private const val DENOISE_STEPS = 2
         private const val SEED_Z = 20261130L
@@ -287,7 +287,7 @@ private class H264Encoder(
                 }
                 idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED ->
                     if (track == -1) track = muxer!!.addTrack(codec.outputFormat)
-                idx == MediaCodec.INFO_TRY_LATER_AGAIN -> return
+                idx == MediaCodec.INFO_TRY_AGAIN_LATER -> return
             }
         }
     }

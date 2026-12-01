@@ -53,6 +53,8 @@ jobs:
       QUANT_MODE: ${{ inputs.quant_mode || 'w8a16' }}
       STAGE: ${{ inputs.stage || 'all' }}
       MODELS_TAG: models-latest
+      HF_HUB_DISABLE_XET: "1"          # el backend xet entrega .safetensors corruptos en CI
+      HF_HUB_ENABLE_HF_TRANSFER: "0"
 
     steps:
       - name: Checkout
