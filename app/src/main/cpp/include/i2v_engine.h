@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 
+#include <tensorflow/lite/c/c_api.h>
 #include <tensorflow/lite/c/c_api_types.h>
 #include <tensorflow/lite/c/common.h>
 

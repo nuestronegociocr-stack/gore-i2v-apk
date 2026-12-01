@@ -91,8 +91,9 @@ EngineError I2VEngine::Load() {
   //    más rápido en este silicio).
   TfLiteInterpreterOptions* options = TfLiteInterpreterOptionsCreate();
   TfLiteInterpreterOptionsSetNumThreads(options, cfg_.num_threads);
-  TfLiteInterpreterOptionsSetAllowFp16PrecisionForFp32Math(
-      options, cfg_.allow_fp16 ? 1 : 0);
+  // Nota: TfLiteInterpreterOptionsSetAllowFp16PrecisionForFp32Math se eliminó
+  // de la C API en TFLite 2.16; el control fp16 vive en las opciones del
+  // delegate NNAPI (allow_fp16).
 
   // 3) Resolución del delegate NNAPI. En el MT6899 esto enlaza con
   //    /apex/com.android.neuralnetworks/lib64/libneuralnetworks.so y el HAL
@@ -102,8 +103,8 @@ EngineError I2VEngine::Load() {
   if (cfg_.backend == Backend::kNeuronNnapi) {
     TfLiteNnapiDelegateOptions nnapi_opts =
         TfLiteNnapiDelegateOptionsDefault();
-    nnapi_opts.execution_prefference =
-        kTfLiteNnapiDelegatePreference_ComputeOnNpu;  // NPU primero
+    nnapi_opts.execution_preference =
+        TfLiteNnapiDelegateOptions::kSustainedSpeed;  // NPU primero
     nnapi_opts.allow_fp16 = cfg_.allow_fp16 ? 1 : 0;
     delegate_ = TfLiteNnapiDelegateCreate(&nnapi_opts);
     if (delegate_ != nullptr) {
