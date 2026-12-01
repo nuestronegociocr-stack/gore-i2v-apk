@@ -183,13 +183,30 @@ def quantize_int8(fp32_path: str, out_path: str, kind: str, quant: str) -> None:
     Fase QUANTIZE (proceso SIN torch): ai-edge-quantizer sobre el flatbuffer
     de disco → pesos INT8 simétricos por canal. Pico de RAM = bytes del
     flatbuffer + cuantizador (sin los 3.4 GB del modelo torch).
+    Reglas POR OPERACIÓN (CONV_2D/DEPTHWISE/FULLY_CONNECTED/CONV_2D_TRANSPOSE):
+    ALL_SUPPORTED intenta cuantizar constantes sin pesos reales (p. ej. las
+    posicionales del UNet) y revienta con "axis remapping" en tensores >4D.
     """
     from litert_torch.quantize import translate_recipe as tr
+    from litert_torch.generative.quantize import quant_recipe as qr
+    from litert_torch.generative.quantize import quant_attrs as qa
+    from ai_edge_quantizer.qtyping import TFLOperationName
 
     log(f"Cuantizando {kind} → INT8 ({quant}: pesos INT8 por canal, MIN_MAX) ...")
+    rec = qr.GenerativeQuantRecipe(default=qr.LayerQuantRecipe(
+        activation_dtype=qa.Dtype.FP32, weight_dtype=qa.Dtype.INT8,
+        mode=qa.Mode.DYNAMIC_RANGE, algorithm=qa.Algorithm.MIN_MAX,
+        granularity=qa.Granularity.CHANNELWISE))
+    base = tr.translate_to_ai_edge_recipe(rec)[0]
+    rules = [{**base, "operation": op} for op in (
+        TFLOperationName.CONV_2D,
+        TFLOperationName.DEPTHWISE_CONV_2D,
+        TFLOperationName.FULLY_CONNECTED,
+        TFLOperationName.CONV_2D_TRANSPOSE,
+    )]
     with open(fp32_path, "rb") as f:
         raw = f.read()
-    q = tr.quantize_model(raw, tr.translate_to_ai_edge_recipe(_int8_recipe()))
+    q = tr.quantize_model(raw, rules)
     del raw
     import gc
     gc.collect()
