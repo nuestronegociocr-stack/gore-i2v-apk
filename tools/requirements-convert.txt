@@ -6,6 +6,10 @@
 # NOTA: torch se instala ANTES desde el índice CPU (ver convert-models.yml);
 #       el rango <2.15 lo exige litert-torch 0.10.
 litert-torch==0.10.0
+# tf-nightly: provee tensorflow.lite.python.convert.convert_mlir_bytecode,
+# requerido por el pipeline V2 de litert-torch (conversión directa a disco,
+# sin materializar el flatbuffer completo → evita el límite de 2GB/OOM).
+tf-nightly
 diffusers==0.27.2
 huggingface_hub==0.25.2
 safetensors==0.4.5
