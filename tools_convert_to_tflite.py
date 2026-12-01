@@ -118,8 +118,9 @@ def build_unet_motion(ckpt: str):
 
     log("Cargando UNet SD1.5 + motion adapter ...")
     unet2d = hf_load_retry(UNet2DConditionModel.from_pretrained, SD15_REPO,
-                           subfolder="unet", torch_dtype=torch.float32)
-    adapter = hf_load_retry(MotionAdapter.from_pretrained, MOTION_ADAPTER)
+                           subfolder="unet", torch_dtype=torch.float16)
+    adapter = hf_load_retry(MotionAdapter.from_pretrained, MOTION_ADAPTER,
+                            torch_dtype=torch.float16)
     unet = UNetMotionModel.from_unet2d(unet2d, motion_adapter=adapter)
     if str(ckpt).endswith(".safetensors"):
         from safetensors.torch import load_file as _st_load
@@ -133,6 +134,11 @@ def build_unet_motion(ckpt: str):
         log(f"AVISO claves faltantes ({len(missing)}): {missing[:4]} ...")
     if unexpected:
         log(f"AVISO claves inesperadas ({len(unexpected)}): {unexpected[:4]} ...")
+    # Higiene de memoria: soltar UNet2D + adapter + state antes del export
+    # (el trace de ONNX necesita todo el RAM posible en runners de 7 GB).
+    del unet2d, adapter, state
+    import gc
+    gc.collect()
     unet.eval()
     return unet
 
@@ -140,21 +146,25 @@ def build_unet_motion(ckpt: str):
 def export_denoiser_onnx(unet, out_path: str) -> None:
     import torch
 
-    log("Exportando denoiser a ONNX (latente video 1,4,16,64,64) ...")
-    sample = torch.randn(*qm.LATENT_VIDEO_SHAPE)
-    timestep = torch.tensor([500])
-    ehs = torch.randn(1, 77, 768)
-    torch.onnx.export(
-        unet, (sample, timestep, ehs), out_path,
-        input_names=["sample", "timestep", "encoder_hidden_states"],
-        output_names=["denoiser_output"],
-        dynamic_axes={"sample": {0: "batch"},
-                      "timestep": {0: "batch"},
-                      "encoder_hidden_states": {0: "batch"},
-                      "denoiser_output": {0: "batch"}},
-        opset_version=17,
-        dynamo=False,  # exportador legacy: sin onnxscript, semántica dynamic_axes
-    )
+    torch.set_num_threads(2)          # menos buffers por hilo
+    log("Exportando denoiser a ONNX (latente video 1,4,16,64,64, fp16) ...")
+    unet = unet.half()                # fp16: el checkpoint Lightning es fp16 de origen
+    sample = torch.randn(*qm.LATENT_VIDEO_SHAPE, dtype=torch.float16)
+    timestep = torch.tensor([500], dtype=torch.float16)
+    ehs = torch.randn(1, 77, 768, dtype=torch.float16)
+    with torch.inference_mode():
+        torch.onnx.export(
+            unet, (sample, timestep, ehs), out_path,
+            input_names=["sample", "timestep", "encoder_hidden_states"],
+            output_names=["denoiser_output"],
+            dynamic_axes={"sample": {0: "batch"},
+                          "timestep": {0: "batch"},
+                          "encoder_hidden_states": {0: "batch"},
+                          "denoiser_output": {0: "batch"}},
+            opset_version=17,
+            dynamo=False,              # exportador legacy: semántica dynamic_axes
+            do_constant_folding=False, # no materializar copias de pesos en el trace
+        )
     log(f"ONNX en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 

@@ -18,7 +18,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(
     -O3
     -march=armv8.2-a+fp16+dotprod
-    -mtune=cortex-a725
     -fno-exceptions
     -fno-rtti
     -Wall
