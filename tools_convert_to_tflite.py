@@ -337,6 +337,10 @@ def convert_denoiser(unet, out_path: str, quant: str, phase: str = "all") -> Non
                 y = y + self.bias
             return y
 
+    if phase == "quantize":
+        quantize_int8(out_path + ".fp32", out_path, "denoiser", quant)
+        return
+
     for name, mod in list(unet.named_modules()):
         if isinstance(mod, torch.nn.LayerNorm):
             parent = unet.get_submodule(name.rsplit(".", 1)[0]) if "." in name else unet
@@ -354,9 +358,6 @@ def convert_denoiser(unet, out_path: str, quant: str, phase: str = "all") -> Non
             out = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             return out.float()
 
-    if phase == "quantize":
-        quantize_int8(out_path + ".fp32", out_path, "denoiser", quant)
-        return
     log("Preparando denoiser (latente video 1,4,16,64,64) ...")
     sample = torch.randn(*qm.LATENT_VIDEO_SHAPE)
     timestep = torch.tensor([500], dtype=torch.int64)
