@@ -86,19 +86,19 @@ JNIEXPORT jint JNICALL Java_com_gore_i2v_I2VEngine_nativeInvoke(
 
   // GetPrimitiveArrayCritical: acceso directo al buffer sin copia (el GC no
   // puede mover el array mientras el puntero está en uso).
-  jfloat* in_ptr = env->GetPrimitiveArrayCritical(input, nullptr);
-  jfloat* out_ptr = env->GetPrimitiveArrayCritical(output, nullptr);
+  jfloat* in_ptr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(input, nullptr));
+  jfloat* out_ptr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(output, nullptr));
   if (in_ptr == nullptr || out_ptr == nullptr) {
-    if (in_ptr != nullptr) env->ReleasePrimitiveArrayCritical(input, in_ptr);
-    if (out_ptr != nullptr) env->ReleasePrimitiveArrayCritical(output, out_ptr);
+    if (in_ptr != nullptr) env->ReleasePrimitiveArrayCritical(input, in_ptr, 0);
+    if (out_ptr != nullptr) env->ReleasePrimitiveArrayCritical(output, out_ptr, 0);
     return static_cast<jint>(gore::i2v::EngineError::kInvokeError);
   }
 
   gore::i2v::InferenceStats st;
   const auto err = h->engine.Invoke(in_ptr, out_ptr, &st);
 
-  env->ReleasePrimitiveArrayCritical(input, in_ptr);
-  env->ReleasePrimitiveArrayCritical(output, out_ptr);
+  env->ReleasePrimitiveArrayCritical(input, in_ptr, 0);
+  env->ReleasePrimitiveArrayCritical(output, out_ptr, 0);
 
   if (stats != nullptr && env->GetArrayLength(stats) >= 3) {
     jlong values[3] = {st.invoke_us, st.peak_temp_c,

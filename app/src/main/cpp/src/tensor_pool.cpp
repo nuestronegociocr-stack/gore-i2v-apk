@@ -43,6 +43,9 @@ std::unique_ptr<TensorBuffer> TensorBuffer::Create(size_t bytes) {
   desc.width = width;
   desc.height = height;
   desc.layers = 1;
+#ifndef AHARDWAREBUFFER_FORMAT_R16_FLOAT  // solo en headers NDK de API 33+; valor estable
+#define AHARDWAREBUFFER_FORMAT_R16_FLOAT 0x16
+#endif
   desc.format = AHARDWAREBUFFER_FORMAT_R16_FLOAT;
   desc.usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;

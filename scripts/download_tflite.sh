@@ -52,5 +52,15 @@ mkdir -p "$ROOT/app/src/main/jniLibs/arm64-v8a"
 unzip -q -o "$TMP/tflite.aar" "jni/arm64-v8a/libtensorflowlite_jni.so" -d "$TMP/aar"
 cp "$TMP/aar/jni/arm64-v8a/libtensorflowlite_jni.so" "$ROOT/app/src/main/jniLibs/arm64-v8a/"
 
+# Header async no incluido en el AAR (lo requiere core/c/c_api.h en tiempo de compilación).
+ASYNC_H="$ROOT/app/src/main/cpp/third_party/tflite/headers/tensorflow/lite/core/async/c/types.h"
+if [ ! -f "$ASYNC_H" ]; then
+  echo "[tflite] Descargando core/async/c/types.h (TF v2.16.1) ..."
+  mkdir -p "$(dirname "$ASYNC_H")"
+  curl -fL --retry 3 --retry-all-errors \
+    "https://raw.githubusercontent.com/tensorflow/tensorflow/v2.16.1/tensorflow/lite/core/async/c/types.h" \
+    -o "$ASYNC_H"
+fi
+
 echo "[tflite] OK. Headers y .so listos. Compila con:"
 echo "  gradle :app:assembleDebug"
