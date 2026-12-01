@@ -199,7 +199,7 @@ EngineError I2VEngine::Invoke(const float* input, float* output,
   // Copia de entrada al tensor del intérprete. Los buffers del TensorPool ya
   // están alineados a 64 B, así que memcpy corre con SVE2 a ~33 GB/s.
   TfLiteTensor* in_tensor = TfLiteInterpreterGetInputTensor(interpreter_, 0);
-  TfLiteTensor* out_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
+  const TfLiteTensor* out_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
   if (in_tensor == nullptr || out_tensor == nullptr) {
     last_error_ = EngineError::kInvokeError;
     return last_error_;
