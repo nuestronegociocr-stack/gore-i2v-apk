@@ -1,4 +1,6 @@
 // app/build.gradle.kts — Gore I2V (APK nativo, arm64-v8a)
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -44,7 +46,7 @@ android {
     // se construye sin firmar (suficiente para artifacts de CI).
     val keystorePropsFile = rootProject.file("keystore.properties")
     val keystoreProps = if (keystorePropsFile.exists()) {
-        java.util.Properties().apply { keystorePropsFile.inputStream().use { load(it) } }
+        Properties().apply { keystorePropsFile.inputStream().use { load(it) } }
     } else null
 
     signingConfigs {

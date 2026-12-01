@@ -107,7 +107,11 @@ def build_unet_motion(ckpt: str):
                                                   torch_dtype=torch.float32)
     adapter = MotionAdapter.from_pretrained(MOTION_ADAPTER)
     unet = UNetMotionModel.from_unet2d(unet2d, motion_adapter=adapter)
-    state = torch.load(ckpt, map_location="cpu", weights_only=True)
+    if str(ckpt).endswith(".safetensors"):
+        from safetensors.torch import load_file as _st_load
+        state = _st_load(ckpt, device="cpu")
+    else:
+        state = torch.load(ckpt, map_location="cpu", weights_only=True)
     if isinstance(state, dict) and "state_dict" in state:
         state = state["state_dict"]
     missing, unexpected = unet.load_state_dict(state, strict=False)

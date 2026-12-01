@@ -15,8 +15,12 @@ huggingface_hub>=0.23
 safetensors>=0.4
 
 # Export ONNX + conversión TFLite (TFLiteConverter.from_onnx_model requiere TF>=2.16)
+# Versiones FIJAS: probadas con AnimateDiff-Lightning 2-step (from_unet2d +
+# motion_adapter). diffusers>=0.28 refactorizó attention.py y rompe las formas
+# del UNetMotionModel (65536 vs 4096 en attn_output + hidden_states).
 onnx>=1.16
 onnxscript>=0.1.0
-diffusers>=0.27
-tensorflow-cpu>=2.16,<2.21
-torch>=2.6
+diffusers==0.27.2
+huggingface_hub==0.26.3
+tensorflow-cpu==2.18.0
+torch==2.6.0
