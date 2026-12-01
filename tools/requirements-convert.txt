@@ -1,0 +1,21 @@
+# requirements-convert.txt — dependencias del pipeline de conversión (CI y PC).
+#
+# torch viene del índice CPU oficial de PyTorch como EXTRA index (no --index-url,
+# que redirigiría también la resolución de numpy/tflite/etc. y la rompe).
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# Núcleo numérico + verificación LiteRT (los mismos del sandbox)
+numpy>=1.26
+flatbuffers>=24.3
+tflite>=2.18.0
+ai-edge-litert>=2.0
+
+# Descarga de checkpoints (AnimateDiff-Lightning, SD1.5, motion adapter)
+huggingface_hub>=0.23
+safetensors>=0.4
+
+# Export ONNX + conversión TFLite (TFLiteConverter.from_onnx_model requiere TF>=2.16)
+onnx>=1.16
+diffusers>=0.27
+tensorflow-cpu>=2.16,<2.21
+torch>=2.2

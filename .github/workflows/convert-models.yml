@@ -1,0 +1,117 @@
+# convert-models.yml — Conversión + cuantización W8A16 + publicación, 100% cloud.
+#
+# Cadena:  push a tools/**        → gate (tests + dry-run + conversión + V8)  [sin publicar]
+#          workflow_dispatch      → lo mismo + publica Release `models-latest`
+#          al terminar            → build-apk.yml se encadena (workflow_run)
+#
+# Correcciones de ingeniería frente al borrador original:
+#   1. pip: torch CPU por --extra-index-url (NO --index-url, que rompía la
+#      resolución de numpy/tflite/etc.).
+#   2. CLI real del conversor: --stage/--out-dir + --quant (añadido al tool).
+#   3. URLs del manifiesto: https://github.com/{repo}/releases/... (con "/").
+#   4. Esquema del manifiesto = el que consume ModelManager.kt ({name,url,
+#      sha256,bytes,kind}) + licencia y firma I/O reales.
+#   5. Entradas validadas contra allowlist (anti inyección de scripts).
+#   6. Licencia creativeml-openrail-m (AnimateDiff-Lightning + SD1.5) declarada
+#      en el Release y en el manifiesto.
+#   7. Release idempotente: tag estable `models-latest` + overwrite_files.
+
+name: convert-models
+
+on:
+  workflow_dispatch:
+    inputs:
+      quant_mode:
+        description: "Esquema de cuantización"
+        type: choice
+        options: [w8a16, w8a8]
+        default: w8a16
+      stage:
+        description: "Etapa a convertir"
+        type: choice
+        options: [all, denoiser, vae-enc, vae-dec]
+        default: all
+  push:
+    branches: [main]
+    paths:
+      - "tools/**"
+      - "tools_*.py"
+      - ".github/workflows/convert-models.yml"
+
+permissions:
+  contents: write # crear/actualizar el Release
+
+concurrency:
+  group: convert-models
+  cancel-in-progress: false
+
+jobs:
+  convert-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      QUANT_MODE: ${{ inputs.quant_mode || 'w8a16' }}
+      STAGE: ${{ inputs.stage || 'all' }}
+      MODELS_TAG: models-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 (cache pip anclado a requirements)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tools/requirements-convert.txt
+
+      - name: Instalar dependencias (torch CPU vía índice oficial de PyTorch)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r tools/requirements-convert.txt
+
+      - name: "Gate matemático 16/16 + contrato (--dry-run)"
+        run: |
+          python3 tools/test_quant_math.py
+          python3 tools_convert_to_tflite.py --dry-run
+
+      - name: Validar entradas (allowlist, anti inyección)
+        run: |
+          case "$QUANT_MODE" in w8a16|w8a8) ;; *) echo "quant_mode inválido: $QUANT_MODE"; exit 1 ;; esac
+          case "$STAGE" in all|denoiser|vae-enc|vae-dec) ;; *) echo "stage inválido: $STAGE"; exit 1 ;; esac
+
+      - name: "Conversión + calibración KL + cuantización"
+        run: |
+          mkdir -p models_out
+          python3 tools_convert_to_tflite.py \
+            --stage "$STAGE" --quant "$QUANT_MODE" --out-dir models_out
+
+      - name: "Gate V8: LiteRT (formas + finitud) + manifiesto SHA-256"
+        run: |
+          python3 tools/verify_and_manifest.py \
+            --models-dir models_out \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$MODELS_TAG" \
+            --quant "$QUANT_MODE"
+
+      - name: Publicar Release (tag estable, idempotente)
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: models-latest
+          name: "Gore I2V Models — MT6899 (W8A16)"
+          body: |
+            Modelos TFLite convertidos y verificados para Xiaomi 15T (MT6899 / NeuroPilot 8.2.6).
+
+            Procedencia: AnimateDiff-Lightning 2-step (ByteDance) + VAE SD1.5 (runwayml).
+            Licencia: CreativeML OpenRAIL-M (creativeml-openrail-m) — el uso está sujeto
+            a sus términos (incluye restricciones de uso). Los archivos son derivados.
+
+            Verificación: gate V8 (LiteRT formas exactas + salidas finitas) y SHA-256
+            en models_manifest.json. Contrato tensorial en docs/BLUEPRINT_REPRODUCIBILIDAD.md §1.1.
+          files: |
+            models_out/*.tflite
+            models_out/models_manifest.json
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: false

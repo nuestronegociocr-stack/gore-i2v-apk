@@ -1,0 +1,21 @@
+# Gore I2V — artefactos que nunca se commitean
+*.keystore
+keystore.properties
+local.properties
+
+# Salidas de build
+build/
+.gradle/
+app/build/
+
+# Modelos grandes (se generan con tools_convert_to_tflite.py)
+models/*.tflite
+models/*.onnx
+*.mp4
+
+# Cola de telemetría local
+telemetry_queue.jsonl
+
+# Python
+__pycache__/
+*.pyc

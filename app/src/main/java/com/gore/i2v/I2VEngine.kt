@@ -1,0 +1,96 @@
+package com.gore.i2v
+
+/**
+ * Wrapper Kotlin del motor nativo Gore I2V (C++17 + TFLite + delegate NNAPI).
+ *
+ * En el Xiaomi 15T (MT6899) el backend por defecto es la NPU 880 vía NNAPI
+ * (mtk-neuron_shim / NeuroPilot 8.2.6); si el driver rechaza el grafo, el
+ * motor degrada automáticamente a XNNPACK CPU. Ver docs/BLUEPRINT.md.
+ *
+ * Uso:
+ *   val engine = I2VEngine.create(modelPath) ?: error("no se pudo cargar")
+ *   val stats = engine.invoke(input, output)
+ *   engine.close()
+ */
+class I2VEngine private constructor(private var nativeHandle: Long) : AutoCloseable {
+
+    /** Backend efectivo tras la resolución del delegate. */
+    enum class Backend { NPU_NNAPI, CPU_XNNPACK }
+
+    /** Estadísticas de una invocación, para telemetría. */
+    data class Stats(
+        val invokeUs: Long,
+        val peakTempC: Long,
+        val throttled: Boolean,
+        val usedFallback: Boolean,
+    )
+
+    /** Errores tipados del motor (espejo de EngineError en C++). */
+    enum class Error(val code: Int) {
+        OK(0), MODEL_IO(1), DELEGATE(2), ALLOCATION(3),
+        INVOKE(4), NUMERICAL(5), THERMAL_ABORT(6), NOT_LOADED(7),
+        UNKNOWN(-1),
+    }
+
+    val backend: Backend
+        get() = if (nativeBackend(nativeHandle) == 0) Backend.NPU_NNAPI else Backend.CPU_XNNPACK
+
+    /**
+     * Ejecuta el grafo una vez. Los arrays se acceden sin copia vía
+     * GetPrimitiveArrayCritical en el puente JNI.
+     */
+    fun invoke(input: FloatArray, output: FloatArray): Result<Stats> {
+        check(nativeHandle != 0L) { "Motor descargado" }
+        val stats = LongArray(3)
+        val code = nativeInvoke(nativeHandle, input, output, stats)
+        val err = Error.entries.firstOrNull { it.code == code } ?: Error.UNKNOWN
+        if (err != Error.OK) return Result.failure(IllegalStateException("I2V error: $err"))
+        return Result.success(
+            Stats(
+                invokeUs = stats[0],
+                peakTempC = stats[1],
+                throttled = (stats[2] and 1L) != 0L,
+                usedFallback = (stats[2] and 2L) != 0L,
+            )
+        )
+    }
+
+    override fun close() {
+        if (nativeHandle != 0L) {
+            nativeDestroy(nativeHandle)
+            nativeHandle = 0L
+        }
+    }
+
+    // --- JNI (implementados en native/src/jni_bridge.cpp) ---
+    private external fun nativeInvoke(handle: Long, input: FloatArray, output: FloatArray, stats: LongArray): Int
+    private external fun nativeBackend(handle: Long): Int
+
+    companion object {
+        init {
+            System.loadLibrary("gore_i2v")
+        }
+
+        /**
+         * Crea y carga el motor. Devuelve null si el modelo no se pudo mapear
+         * o el grafo no se pudo compilar (el error queda en Logcat, tag GoreI2V).
+         */
+        fun create(
+            modelPath: String,
+            backend: Backend = Backend.NPU_NNAPI,
+            threads: Int = 4,
+            allowFp16: Boolean = false,
+        ): I2VEngine? {
+            val handle = nativeCreate(
+                modelPath,
+                if (backend == Backend.NPU_NNAPI) 0 else 1,
+                threads,
+                allowFp16,
+            )
+            return if (handle != 0L) I2VEngine(handle) else null
+        }
+
+        private external fun nativeCreate(modelPath: String, backend: Int, threads: Int, allowFp16: Boolean): Long
+        private external fun nativeDestroy(handle: Long)
+    }
+}

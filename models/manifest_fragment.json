@@ -1,0 +1,20 @@
+[
+  {
+    "name": "vae_encoder.tflite",
+    "sha256": "4a9aceb9b2a898ddcf6337b587b0622692b9f5c2cf6d878f8830e82429a76324",
+    "bytes": 4072,
+    "kind": "model"
+  },
+  {
+    "name": "denoiser_2step.tflite",
+    "sha256": "0b5efdf75538a3249a3ecb7fcfa1d1843a4c60bf7f783943cb0212b4fa03b57a",
+    "bytes": 2408,
+    "kind": "model"
+  },
+  {
+    "name": "vae_decoder.tflite",
+    "sha256": "5db79a41a241b3e55dc6b7fb625716fae93fa40fd6b31f3e49c9c57f97d48698",
+    "bytes": 4824,
+    "kind": "model"
+  }
+]

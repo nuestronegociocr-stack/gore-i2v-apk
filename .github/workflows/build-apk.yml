@@ -1,0 +1,114 @@
+# build-apk.yml — CI de Gore I2V: compila el APK (arm64-v8a) sin PC local.
+#
+# Requisitos verificados:
+#   - AGP 8.5.2 → Gradle 8.9, JDK 17
+#   - NDK 26.3.11579264 + CMake 3.22.1 (los mismos que usa el proyecto)
+#   - libtensorflowlite_jni.so + headers C API → scripts/download_tflite.sh
+#
+# Salida: artifact `gore-i2v-debug-apk` con app-debug.apk listo para instalar
+# (adb install) en la Xiaomi 15T durante la Fase 3/4 del plan.
+
+name: build-apk
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "scripts/**"
+      - "settings.gradle.kts"
+      - "build.gradle.kts"
+      - "gradle.properties"
+      - ".github/workflows/build-apk.yml"
+  pull_request:
+  workflow_dispatch:
+  workflow_run:
+    # Encadenamiento: al terminar convert-models, reconstruir los APKs.
+    workflows: [convert-models]
+    types: [completed]
+
+jobs:
+  build:
+    name: Build APK (arm64-v8a)
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Android SDK + NDK 26.3.11579264 + CMake 3.22.1
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;26.3.11579264" \
+            "cmake;3.22.1"
+
+      - name: TensorFlow Lite C API (headers + libtensorflowlite_jni.so)
+        run: |
+          chmod +x scripts/download_tflite.sh
+          ./scripts/download_tflite.sh
+
+      - name: Verificación matemática (quant_math)
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 tools/test_quant_math.py
+          python3 tools_convert_to_tflite.py --dry-run
+          python3 tools_bench_npu.py --simulate >/dev/null
+
+      - name: Keystore estable desde Secrets (opcional, recomendado)
+        # KEYSTORE_B64 = keystore en base64 (una sola vez). NUNCA generarlo en CI:
+        # un keystore nuevo por corrida rompe las actualizaciones instalables
+        # (Android exige la misma firma). Ver README §Secrets.
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > gore-i2v-release.keystore
+            {
+              echo "storeFile=gore-i2v-release.keystore"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > keystore.properties
+            echo "Release firmado con keystore estable ✓"
+          else
+            echo "AVISO: sin KEYSTORE_B64 — release sin firmar (solo pruebas; no admite updates)."
+          fi
+
+      - name: Compilar APK (debug)
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Compilar APK (release, sin minify)
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Subir APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: gore-i2v-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Resumen
+        run: |
+          ls -lh app/build/outputs/apk/*/*.apk
+          echo "APKs listos — instalar con: adb install -r app-debug.apk"

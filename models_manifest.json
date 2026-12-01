@@ -1,0 +1,155 @@
+{
+  "generated_utc": "2026-12-01T02:00:05Z",
+  "app": "Gore I2V",
+  "note": "Los .tflite incluidos son de VALIDACIÓN con el contrato tensorial exacto (verificados con LiteRT). Los pesos destilados finales entran por el mismo mecanismo (CI convert-models.yml → Release models-latest + manifiesto).",
+  "files": [
+    {
+      "name": "vae_encoder.tflite",
+      "id": "1oyUHaztOFwM69K5LKtimWgK4H4bMcsL2",
+      "sha256": "4a9aceb9b2a898ddcf6337b587b0622692b9f5c2cf6d878f8830e82429a76324",
+      "bytes": 4072,
+      "kind": "model"
+    },
+    {
+      "name": "denoiser_2step.tflite",
+      "id": "18KPPxpIDM3PFKxtzQjD5YlbJavyI_3H4",
+      "sha256": "0b5efdf75538a3249a3ecb7fcfa1d1843a4c60bf7f783943cb0212b4fa03b57a",
+      "bytes": 2408,
+      "kind": "model"
+    },
+    {
+      "name": "vae_decoder.tflite",
+      "id": "1LqLNGjzu83t2EexQL4wwpTCC_9d5ZrmP",
+      "sha256": "5db79a41a241b3e55dc6b7fb625716fae93fa40fd6b31f3e49c9c57f97d48698",
+      "bytes": 4824,
+      "kind": "model"
+    },
+    {
+      "name": "PLAN_PENDIENTE.md",
+      "id": "1WZZXN_LQapoQa-CYP0H4sew839JPo0VJ",
+      "sha256": "a865875297caab29c3593126486c7043bd2d802b97c99df519e2a580e79bf21d",
+      "bytes": 7313,
+      "kind": "doc"
+    },
+    {
+      "name": "ANALISIS_CIENTIFICO.md",
+      "id": "15HaTnr7BkysHpd1tPB7rPk7u5F_IXg3S",
+      "sha256": "6ce925e081dd737d23c747f124fc71f2e2eba6e732c089edc94c8fe78b175c83",
+      "bytes": 2905,
+      "kind": "doc"
+    },
+    {
+      "name": "BLUEPRINT.md",
+      "id": "1RtfbwFSYXnjO54GBicsE-Z7NdueStC06",
+      "sha256": "273a245d2fcbd56245ef08385efd9a273440b63507707f9043549bf470e32993",
+      "bytes": 9718,
+      "kind": "doc"
+    },
+    {
+      "name": "README.md",
+      "id": "1CoITETxqShss6EAQBgyFYaLMYMSr19mg",
+      "sha256": "52299904f565bd84bf7d015bb2861f59b5d6741e54af8c96bb1f2882213c8517",
+      "bytes": 5827,
+      "kind": "doc"
+    },
+    {
+      "name": "build_smoke_models.py",
+      "id": "1RYyqmk_PzNrND5ksvMQio8w9M83yvvzz",
+      "sha256": "aaa57b15b7480b79a7a13acafd0792fe998025f9ef9c3cf78897a242a0bb42aa",
+      "bytes": 11661,
+      "kind": "doc"
+    },
+    {
+      "name": "quant_math.py",
+      "id": "13uJmaIYYDiFh9VlihyutalCpe7cLjAVW",
+      "sha256": "8403eaaf25ea3355de3876f50218c2c0ee9eca07b15d0847b2e027647543ca4d",
+      "bytes": 8742,
+      "kind": "doc"
+    },
+    {
+      "name": "convert_to_tflite.py",
+      "id": "1eMQLvMy-2apTLiEhPnaFp0dbLv-zOBkk",
+      "sha256": "48993c4062f9be9251d682e5ee632f2275b41cf145dec1833ab4409b317adc35",
+      "bytes": 11332,
+      "kind": "doc"
+    },
+    {
+      "name": "bench_npu.py",
+      "id": "1hTR1p8OoTR3WBk10QGgKx6xlb578qN1W",
+      "sha256": "dd95b541474061d4a7426355cbbe91e3590b6936d5525ad3768436e317a0c9e0",
+      "bytes": 8779,
+      "kind": "doc"
+    },
+    {
+      "name": "build-apk.yml",
+      "id": "1TcgoBBrnvguH-muQWmw-6OAC2iAaFpw5",
+      "sha256": "b111cc859441b225c099d7a0c6a8347f26af308753dbb64a5cce3041088547b4",
+      "bytes": 3824,
+      "kind": "doc"
+    },
+    {
+      "name": "Qwen2-0.5B-model.safetensors",
+      "id": "1_tfdnjAfcbwMwLiMwrTO8jbaXwLYiDn4",
+      "bytes": 988097824,
+      "kind": "weights",
+      "restricted": true,
+      "license": "MobileI2V research artifacts — uso no comercial",
+      "url": "https://drive.google.com/uc?export=download&id=1_tfdnjAfcbwMwLiMwrTO8jbaXwLYiDn4"
+    },
+    {
+      "name": "LTX-Video-0.9-vae-diffusion_pytorch_model.safetensors",
+      "id": "1rTJCbgU8Gyxe6oebMstBtYpX_p4H-v-C",
+      "bytes": 1676798532,
+      "kind": "weights",
+      "restricted": true,
+      "license": "MobileI2V research artifacts — uso no comercial",
+      "url": "https://drive.google.com/uc?export=download&id=1rTJCbgU8Gyxe6oebMstBtYpX_p4H-v-C"
+    },
+    {
+      "name": "Turbo-VAED-LTX.pth",
+      "id": "1MBPpUPRMesoD0ciO24SxyTqUT7HlaEGT",
+      "bytes": 169190033,
+      "kind": "weights",
+      "restricted": true,
+      "license": "MobileI2V research artifacts — uso no comercial",
+      "url": "https://drive.google.com/uc?export=download&id=1MBPpUPRMesoD0ciO24SxyTqUT7HlaEGT"
+    },
+    {
+      "name": "hybrid_371.pth",
+      "id": "1DKCnJhIsxfde7lg88qCSB8655ygP-KnV",
+      "bytes": 1074370038,
+      "kind": "weights",
+      "restricted": true,
+      "license": "MobileI2V research artifacts — uso no comercial",
+      "url": "https://drive.google.com/uc?export=download&id=1DKCnJhIsxfde7lg88qCSB8655ygP-KnV"
+    },
+    {
+      "name": "BLUEPRINT_REPRODUCIBILIDAD.md",
+      "id": "15KelA_FCPCOgvfhHj9VKoEtfcpE2tpti",
+      "sha256": "06dcfafd126ba5102cc9a11b688f394634324f99afe74a494002f6f14ce09a16",
+      "bytes": 13440,
+      "kind": "doc"
+    },
+    {
+      "name": "convert-models.yml",
+      "id": "1rg0L9XtzMmBAhqk2q8oTseGOgqtjScOw",
+      "sha256": "cf38e62f19a0ddf9870b63fe83555fb8897012406a635e4565b23d8e08ace090",
+      "bytes": 4416,
+      "kind": "doc"
+    },
+    {
+      "name": "verify_and_manifest.py",
+      "id": "1mF8gj3B62QHSlLF0zZQK9GR8EqFJE8WI",
+      "sha256": "1b3b1c4e7e0247c8ee377af6537386d3c749e963a75955f1dfd79cb7c89cf0c8",
+      "bytes": 5640,
+      "kind": "doc"
+    },
+    {
+      "name": "requirements-convert.txt",
+      "id": "1XSf3BhjfMZM_8gaa4WC6huGwFyKWbTwn",
+      "sha256": "db396a2a9f0a481a64a2065378832c2bddac65fae940c7c704581f022c0f88e3",
+      "bytes": 700,
+      "kind": "doc"
+    }
+  ]
+}
