@@ -158,6 +158,51 @@ def _int8_recipe():
         granularity=qa.Granularity.CHANNELWISE))
 
 
+def _preserve_norm_composites():
+    """
+    Las normas (layer_norm/group_norm) deben llegar al convertidor como ops
+    COMPOSITE: con enable_composite_direct_lowering LiteRT las baja a ops
+    TFLite nativas. Si se descomponen a tf.Mean/tf.SquaredDifference, el
+    convertidor las emite como CUSTOM OPS inexecutables (bloqueo de Gate V8).
+    Este monkey-patch elimina las normas de la tabla de descomposiciones.
+    """
+    import torch
+    import torch._decomp as decomp
+
+    targets = tuple(
+        op for op in (
+            getattr(torch.ops.aten, "layer_norm", None),
+            getattr(torch.ops.aten, "native_layer_norm", None),
+            getattr(torch.ops.aten, "group_norm", None),
+            getattr(torch.ops.aten, "native_group_norm", None),
+            getattr(torch.ops.aten, "rms_norm", None),
+            getattr(torch.ops.aten, "native_rms_norm", None),
+        ) if op is not None
+    )
+
+    def _is_norm(op) -> bool:
+        try:
+            ov = op.default if hasattr(op, "default") else op
+        except Exception:
+            ov = op
+        if any(ov is (t.default if hasattr(t, "default") else t) for t in targets):
+            return True
+        name = getattr(ov, "__name__", str(ov)).lower()
+        return "layer_norm" in name or "group_norm" in name or "rms_norm" in name
+
+    orig = decomp.get_decompositions
+
+    def patched(*args, **kwargs):
+        tbl = orig(*args, **kwargs)
+        for k in list(tbl):
+            if _is_norm(k):
+                del tbl[k]
+        return tbl
+
+    decomp.get_decompositions = patched
+    return lambda: setattr(decomp, "get_decompositions", orig)
+
+
 def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
     """
     Fase EXPORT (proceso con torch): Torch → LiteRT fp32 a DISCO.
@@ -169,12 +214,16 @@ def litert_export_fp32(module, sample_args, out_path: str, kind: str) -> None:
     import litert_torch as lt
 
     log(f"Exportando {kind} → LiteRT fp32 (lightweight + V2, a disco) ...")
-    lt.convert(module, sample_args,
-               enable_x64=True,
-               use_v2=True,               # pipeline C++: escribe el .tflite
-               lightweight_conversion=True,  # directo a output_file_path
-               delete_in_memory_params=True,  # sin materializar bytes ni
-               output_file_path=out_path)     # to_bytes() → sin OOM/2GB
+    _restore = _preserve_norm_composites()
+    try:
+        lt.convert(module, sample_args,
+                   enable_x64=True,
+                   use_v2=True,               # pipeline C++: escribe el .tflite
+                   lightweight_conversion=True,  # directo a output_file_path
+                   delete_in_memory_params=True,  # sin materializar bytes ni
+                   output_file_path=out_path)     # to_bytes() → sin OOM/2GB
+    finally:
+        _restore()
     log(f"LiteRT fp32 en {out_path} ({os.path.getsize(out_path) / 1e6:.0f} MB)")
 
 
