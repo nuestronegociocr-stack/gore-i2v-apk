@@ -12,6 +12,7 @@
 #include "i2v_engine.h"
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -28,6 +29,42 @@
 #define LOG_TAG "GoreI2V"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+// ── Delegate NNAPI opcional (dlsym) ─────────────────────────────────────────
+// LiteRT ≥ 2.0 (libLiteRt.so) NO exporta TfLiteNnapiDelegateCreate; TFLite
+// 2.16 (libtensorflowlite_jni.so) sí. Resolvemos en tiempo de carga para que
+// el mismo motor funcione con ambos runtimes: si el símbolo no existe,
+// seguimos en CPU sin delegate.
+struct NnapiApi {
+  TfLiteDelegate* (*Create)(const TfLiteNnapiDelegateOptions*) = nullptr;
+  void (*Delete)(TfLiteDelegate*) = nullptr;
+  TfLiteNnapiDelegateOptions (*OptionsDefault)() = nullptr;
+  bool ok() const { return Create != nullptr && Delete != nullptr; }
+};
+
+NnapiApi g_nnapi;
+
+void ResolveNnapiApi() {
+  if (g_nnapi.ok()) return;
+  void* h = dlopen("libLiteRt.so", RTLD_NOW | RTLD_LOCAL);
+  if (h == nullptr) h = dlopen("libtensorflowlite_jni.so", RTLD_NOW | RTLD_LOCAL);
+  if (h == nullptr) {
+    LOGI("Runtime TFLite/LiteRT no encontrado vía dlopen (se resuelve por "
+         "DT_NEEDED); delegate NNAPI deshabilitado.");
+    return;
+  }
+  g_nnapi.Create = reinterpret_cast<decltype(g_nnapi.Create)>(
+      dlsym(h, "TfLiteNnapiDelegateCreate"));
+  g_nnapi.Delete = reinterpret_cast<decltype(g_nnapi.Delete)>(
+      dlsym(h, "TfLiteNnapiDelegateDelete"));
+  g_nnapi.OptionsDefault = reinterpret_cast<decltype(g_nnapi.OptionsDefault)>(
+      dlsym(h, "TfLiteNnapiDelegateOptionsDefault"));
+  LOGI("NNAPI delegate: %s", g_nnapi.ok() ? "disponible" : "ausente (CPU)");
+}
+
+}  // namespace
 
 namespace gore::i2v {
 namespace {
@@ -95,20 +132,26 @@ EngineError I2VEngine::Load() {
   // de la C API en TFLite 2.16; el control fp16 vive en las opciones del
   // delegate NNAPI (allow_fp16).
 
-  // 3) Resolución del delegate NNAPI. En el MT6899 esto enlaza con
-  //    /apex/com.android.neuralnetworks/lib64/libneuralnetworks.so y el HAL
-  //    elige mtk-neuron_shim (NeuroPilot 8.2.6). Si el grafo contiene una op
-  //    no soportada por el driver, AllocateTensors devuelve error y
-  //    degradamos a XNNPACK CPU sin reiniciar el proceso.
+  // 3) Resolución del delegate NNAPI (si el runtime lo exporta). En el MT6899
+  //    esto enlaza con /apex/com.android.neuralnetworks/lib64/
+  //    libneuralnetworks.so y el HAL elige mtk-neuron_shim (NeuroPilot). Si el
+  //    símbolo no existe (LiteRT ≥ 2.0) o el grafo contiene una op no soportada
+  //    por el driver, AllocateTensors falla y degradamos a CPU sin reiniciar.
   if (cfg_.backend == Backend::kNeuronNnapi) {
-    TfLiteNnapiDelegateOptions nnapi_opts =
-        TfLiteNnapiDelegateOptionsDefault();
-    nnapi_opts.execution_preference =
-        TfLiteNnapiDelegateOptions::kSustainedSpeed;  // NPU primero
-    nnapi_opts.allow_fp16 = cfg_.allow_fp16 ? 1 : 0;
-    delegate_ = TfLiteNnapiDelegateCreate(&nnapi_opts);
-    if (delegate_ != nullptr) {
-      TfLiteInterpreterOptionsAddDelegate(options, delegate_);
+    ResolveNnapiApi();
+    if (g_nnapi.ok()) {
+      TfLiteNnapiDelegateOptions nnapi_opts =
+          g_nnapi.OptionsDefault ? g_nnapi.OptionsDefault()
+                                 : TfLiteNnapiDelegateOptions{};
+      nnapi_opts.execution_preference =
+          TfLiteNnapiDelegateOptions::kSustainedSpeed;  // NPU primero
+      nnapi_opts.allow_fp16 = cfg_.allow_fp16 ? 1 : 0;
+      delegate_ = g_nnapi.Create(&nnapi_opts);
+      if (delegate_ != nullptr) {
+        TfLiteInterpreterOptionsAddDelegate(options, delegate_);
+      }
+    } else {
+      LOGI("Delegate NNAPI no disponible en este runtime — CPU directo.");
     }
   }
 
@@ -126,7 +169,7 @@ EngineError I2VEngine::Load() {
     TfLiteInterpreterDelete(interpreter_);
     interpreter_ = nullptr;
     if (delegate_ != nullptr) {
-      TfLiteNnapiDelegateDelete(delegate_);
+      if (g_nnapi.Delete) g_nnapi.Delete(delegate_);
       delegate_ = nullptr;
     }
     TfLiteInterpreterOptions* cpu_opts = TfLiteInterpreterOptionsCreate();
@@ -166,7 +209,7 @@ void I2VEngine::Unload() {
   // El delegate lo libera el intérprete al destruirse; si nunca se creó el
   // intérprete (fallo temprano), lo liberamos aquí.
   if (delegate_ != nullptr && interpreter_ == nullptr) {
-    TfLiteNnapiDelegateDelete(delegate_);
+    if (g_nnapi.Delete) g_nnapi.Delete(delegate_);
     delegate_ = nullptr;
   }
   if (model_ != nullptr) {

@@ -29,7 +29,10 @@ find_library(android-lib android)
 
 # --- TensorFlow Lite (AAR oficial, descargado por el script) ---
 set(TFLITE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tflite)
-set(TFLITE_JNI_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libtensorflowlite_jni.so)
+# Runtime: LiteRT 2.4.1 (libLiteRt.so). La ABI C clásica es la misma que
+# TFLite 2.16; el .so resuelve los modelos BigFlatbuffer >2 GB que el
+# runtime 2.16 no puede leer.
+set(TFLITE_JNI_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libLiteRt.so)
 get_filename_component(TFLITE_JNI_LIB "${TFLITE_JNI_LIB}" ABSOLUTE)
 
 # Auto-recuperación: si faltan headers o el .so, ejecuta el script de descarga.
