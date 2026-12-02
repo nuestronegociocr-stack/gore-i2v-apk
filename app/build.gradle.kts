@@ -14,8 +14,8 @@ android {
         applicationId = "com.gore.i2v"
         minSdk = 29          // Android 10+ (AHardwareBuffer, NNAPI maduro)
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         // Solo arm64-v8a: Cortex-A725 (ARMv9.2-A) del MT6899.
         ndk {
@@ -50,6 +50,16 @@ android {
     } else null
 
     signingConfigs {
+        // Keystore de sideload COMMITEADO a propósito (app/sideload.keystore):
+        // TODAS las compilaciones deben firmar con la MISMA llave, o Android
+        // rechaza las actualizaciones con «conflicto con un paquete» (cada
+        // runner de CI genera una llave efímera distinta si no se fija una).
+        create("sideload") {
+            storeFile = file("sideload.keystore")
+            storePassword = "gorei2v"
+            keyAlias = "gore-i2v"
+            keyPassword = "gorei2v"
+        }
         if (keystoreProps != null) {
             create("release") {
                 storeFile = file(keystoreProps.getProperty("storeFile"))
@@ -67,12 +77,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (keystoreProps != null) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("sideload")
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("sideload")
         }
     }
 

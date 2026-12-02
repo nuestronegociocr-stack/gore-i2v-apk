@@ -1,6 +1,11 @@
 # Gore I2V — artefactos que nunca se commitean
 *.keystore
 keystore.properties
+# Excepción: el keystore de sideload SÍ se commitea a propósito. Es una llave
+# de debug para instalación directa (sin Play Store) y DEBE ser idéntica en
+# todas las compilaciones; si cambia, Android rechaza las actualizaciones con
+# «conflicto con un paquete». Ver app/build.gradle.kts (signingConfig "sideload").
+!app/sideload.keystore
 local.properties
 
 # Salidas de build
