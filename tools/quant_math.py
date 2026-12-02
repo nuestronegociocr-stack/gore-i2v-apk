@@ -28,7 +28,7 @@ FRAME_SHAPE = (1, 3, 512, 512)        # VAE-Salida por frame
 
 IMG_ELEMS = int(np.prod(IMG_SHAPE))             # 786_432
 LATENT_FRAME_ELEMS = int(np.prod(LATENT_FRAME_SHAPE))  # 16_384
-LATENT_VIDEO_ELEMS = int(np.prod(LATENT_VIDEO_SHAPE))  # 262_144
+LATENT_VIDEO_ELEMS = int(np.prod(LATENT_VIDEO_SHAPE))  # 131_072
 FRAME_ELEMS = int(np.prod(FRAME_SHAPE))         # 786_432
 
 NUM_FRAMES = 8
