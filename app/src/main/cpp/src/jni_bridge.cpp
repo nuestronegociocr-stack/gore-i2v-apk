@@ -123,17 +123,22 @@ JNIEXPORT jint JNICALL Java_com_gore_i2v_I2VEngine_nativeBackend(
 
 // Registro explícito de los métodos nativos en JNI_OnLoad.
 //
-// POR QUÉ: los `external fun` de Kotlin viven en `I2VEngine.Companion`, y la
-// JVM resuelve el símbolo con el nombre mangleado
-// `Java_com_gore_i2v_I2VEngine_00024Companion_nativeCreate`, que NUNCA
-// coincidirá con los nombres exportados de arriba. RegisterNatives ancla las
-// funciones por puntero y elimina esa clase de fallo silencioso
-// (UnsatisfiedLinkError en el primer uso).
-static const JNINativeMethod kMethods[] = {
+// POR QUÉ: cada `external fun` de Kotlin pertenece a UNA clase concreta y
+// la JVM lo resuelve por nombre+firma EN ESA CLASE:
+//   · `nativeCreate`/`nativeDestroy` → `companion object` → I2VEngine$Companion
+//   · `nativeInvoke`/`nativeBackend` → métodos de instancia de I2VEngine
+// Registrados en la clase equivocada, ART lanza NoSuchMethodError y — en
+// builds debuggable — aborta el proceso (SIGABRT) al primer uso.
+// RegisterNatives ancla las funciones por puntero y elimina además el
+// mangling de nombres (`I2VEngine_00024Companion_...`).
+static const JNINativeMethod kCompanionMethods[] = {
     {"nativeCreate", "(Ljava/lang/String;IIZ)J",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeCreate)},
     {"nativeDestroy", "(J)V",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeDestroy)},
+};
+
+static const JNINativeMethod kInstanceMethods[] = {
     {"nativeInvoke", "(J[F[F[J)I",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeInvoke)},
     {"nativeBackend", "(J)I",
@@ -149,13 +154,27 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
     return JNI_ERR;
   }
-  jclass companion = env->FindClass("com/gore/i2v/I2VEngine$Companion");
-  if (companion == nullptr) {
+  struct Registration {
+    const char* class_name;
+    const JNINativeMethod* methods;
+    jint method_count;
+  };
+  static const Registration kRegistrations[] = {
+      {"com/gore/i2v/I2VEngine$Companion", kCompanionMethods,
+       static_cast<jint>(sizeof(kCompanionMethods) /
+                         sizeof(kCompanionMethods[0]))},
+      {"com/gore/i2v/I2VEngine", kInstanceMethods,
+       static_cast<jint>(sizeof(kInstanceMethods) /
+                         sizeof(kInstanceMethods[0]))},
+  };
+  for (const Registration& r : kRegistrations) {
+    jclass cls = env->FindClass(r.class_name);
+    if (cls == nullptr) {
     return JNI_ERR;
-  }
-  if (env->RegisterNatives(companion, kMethods,
-                           sizeof(kMethods) / sizeof(kMethods[0])) != JNI_OK) {
-    return JNI_ERR;
+    }
+    if (env->RegisterNatives(cls, r.methods, r.method_count) != JNI_OK) {
+      return JNI_ERR;
+    }
   }
   return JNI_VERSION_1_6;
 }

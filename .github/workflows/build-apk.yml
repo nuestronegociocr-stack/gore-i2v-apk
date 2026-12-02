@@ -72,6 +72,7 @@ jobs:
         run: |
           python3 -m pip install --quiet numpy
           python3 tools/test_quant_math.py
+          python3 tools/check_jni_signatures.py
           python3 tools_convert_to_tflite.py --dry-run
           python3 tools_bench_npu.py --simulate >/dev/null
 
