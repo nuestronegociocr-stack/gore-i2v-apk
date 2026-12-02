@@ -120,17 +120,28 @@ def main() -> int:
     for name in EXPECTED:
         path = os.path.join(args.models_dir, name)
         in_shapes, out_shapes = verify_one(path)
-        entries.append({
+        url = f"https://github.com/{args.repo}/releases/download/{args.tag}/{name}"
+        size = os.path.getsize(path)
+        entry = {
             "name": name,
-            "url": f"https://github.com/{args.repo}/releases/download/{args.tag}/{name}",
+            "url": url,
             "sha256": sha256_file(path),
-            "bytes": os.path.getsize(path),
+            "bytes": size,
             "kind": "model",
             "io": {"inputs": [list(s) for s in in_shapes],
                    "outputs": [list(s) for s in out_shapes]},
-        })
+        }
+        # Si el workflow lo va a trocear (split -b 1900m -d, límite de assets
+        # de GitHub = 2 GB), el manifiesto DEBE llevar las URLs de los parts:
+        # la app descarga part00+part01 y reensambla. Sin este campo la URL
+        # del archivo entero devuelve 404 y la descarga falla al instante.
+        split_size = 1900 * 1024 * 1024  # 1900 MiB, igual que en convert-models.yml
+        if size > 1_900_000_000:
+            n_parts = (size + split_size - 1) // split_size
+            entry["parts"] = [f"{url}.part{i:02d}" for i in range(n_parts)]
+        entries.append(entry)
         print(f"[verify] V8 PASS: {name} in={in_shapes} out={out_shapes} "
-              f"sha256={entries[-1]['sha256'][:16]}…")
+              f"sha256={entry['sha256'][:16]}…")
 
     manifest = {
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
