@@ -89,6 +89,8 @@ class I2VEngine {
   size_t InputBytes() const { return input_bytes_; }
   size_t OutputBytes() const { return output_bytes_; }
   EngineError LastError() const { return last_error_; }
+  // Detalle legible del último fallo (para toast/telemetría vía JNI).
+  const std::string& LastDetail() const { return last_detail_; }
 
  private:
   // Lee la temperatura del SoC desde sysfs (0 si no está disponible).
@@ -107,6 +109,7 @@ class I2VEngine {
   TfLiteDelegate* delegate_ = nullptr;  // owned by interpreter after Create
   Backend active_backend_ = Backend::kCpuXnnpack;
   EngineError last_error_ = EngineError::kOk;
+  std::string last_detail_;
   size_t input_bytes_ = 0;
   size_t output_bytes_ = 0;
 };

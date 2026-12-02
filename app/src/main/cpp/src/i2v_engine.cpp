@@ -13,6 +13,7 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -102,6 +103,7 @@ EngineError I2VEngine::Load() {
   const int fd = ::open(cfg_.model_path.c_str(), O_RDONLY);
   if (fd < 0) {
     LOGE("open(%s) falló", cfg_.model_path.c_str());
+    last_detail_ = "open(" + cfg_.model_path + ") errno=" + std::to_string(errno);
     last_error_ = EngineError::kModelIoError;
     return last_error_;
   }
@@ -109,6 +111,7 @@ EngineError I2VEngine::Load() {
   ::lseek(fd, 0, SEEK_SET);
   if (file_size <= 0) {
     ::close(fd);
+    last_detail_ = "file_size=" + std::to_string(file_size) + " (" + cfg_.model_path + ")";
     last_error_ = EngineError::kModelIoError;
     return last_error_;
   }
@@ -119,6 +122,7 @@ EngineError I2VEngine::Load() {
   model_ = TfLiteModelCreateFromFile(cfg_.model_path.c_str());
   if (model_ == nullptr) {
     LOGE("TfLiteModelCreateFromFile falló: %s", cfg_.model_path.c_str());
+    last_detail_ = "TfLiteModelCreateFromFile=null size=" + std::to_string(file_size);
     last_error_ = EngineError::kModelIoError;
     return last_error_;
   }
@@ -159,6 +163,7 @@ EngineError I2VEngine::Load() {
   TfLiteInterpreterOptionsDelete(options);
   if (interpreter_ == nullptr) {
     LOGE("TfLiteInterpreterCreate falló");
+    last_detail_ = "TfLiteInterpreterCreate=null";
     last_error_ = EngineError::kAllocationError;
     return last_error_;
   }
@@ -179,6 +184,7 @@ EngineError I2VEngine::Load() {
     if (interpreter_ == nullptr ||
         TfLiteInterpreterAllocateTensors(interpreter_) != kTfLiteOk) {
       LOGE("AllocateTensors también falló en CPU");
+      last_detail_ = "AllocateTensors falló (delegate y CPU puro)";
       last_error_ = EngineError::kAllocationError;
       return last_error_;
     }
@@ -197,6 +203,10 @@ EngineError I2VEngine::Load() {
   LOGI("Motor cargado: backend=%s, in=%zu B, out=%zu B",
        active_backend_ == Backend::kNeuronNnapi ? "NPU(NNAPI)" : "CPU(XNNPACK)",
        input_bytes_, output_bytes_);
+  last_detail_ = "ok backend=" +
+                 std::string(active_backend_ == Backend::kNeuronNnapi ? "NPU" : "CPU") +
+                 " in=" + std::to_string(input_bytes_) +
+                 " out=" + std::to_string(output_bytes_);
   last_error_ = EngineError::kOk;
   return last_error_;
 }

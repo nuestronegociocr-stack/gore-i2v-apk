@@ -101,22 +101,27 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
                 Log.e("GoreI2V", "nativeCreate lanzó para $modelPath", t)
                 -3L
             }
+            val detail = try { nativeLastError() } catch (t: Throwable) { null }
             return when {
                 handle > 0L -> {
                     lastError = null
                     I2VEngine(handle)
                 }
                 handle == -1L -> {
-                    lastError = "no se pudo abrir/parsear el .tflite " +
-                        "(¿archivo corrupto o formato incompatible con TFLite 2.16?)"
+                    lastError = "no se pudo abrir/parsear el .tflite" +
+                        (detail?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
                     null
                 }
                 handle == -2L -> {
-                    lastError = "AllocateTensors falló (op no soportada o sin memoria)"
+                    lastError = "AllocateTensors/pools falló" +
+                        (detail?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
                     null
                 }
                 else -> {
-                    if (lastError == null) lastError = "error desconocido del motor nativo"
+                    if (lastError == null) {
+                        lastError = "error del motor nativo" +
+                            (detail?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: " (sin detalle)")
+                    }
                     null
                 }
             }
@@ -124,5 +129,6 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
 
         private external fun nativeCreate(modelPath: String, backend: Int, threads: Int, allowFp16: Boolean): Long
         private external fun nativeDestroy(handle: Long)
+        private external fun nativeLastError(): String
     }
 }

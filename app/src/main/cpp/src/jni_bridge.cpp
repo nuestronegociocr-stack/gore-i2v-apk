@@ -5,10 +5,14 @@
 
 #include <jni.h>
 
+#include <android/log.h>
 #include <memory>
 
 #include "i2v_engine.h"
 #include "tensor_pool.h"
+
+#define LOG_TAG "GoreI2V"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
 
@@ -28,17 +32,33 @@ NativeHandle* FromHandle(jlong h) {
   return reinterpret_cast<NativeHandle*>(h);
 }
 
+// Detalle legible del último fallo de nativeCreate (lo consume Kotlin vía
+// nativeLastError para el toast + la telemetría).
+char g_detail[512] = "";
+
 }  // namespace
 
 extern "C" {
 
 // long nativeCreate(String modelPath, int backend, int threads, boolean fp16)
+// Códigos: >0 = handle OK; -1 = E/S/formato; -2 = AllocateTensors/pools;
+//          -4 = jstring/UTF nulo (diagnóstico).
 JNIEXPORT jlong JNICALL
 Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
                                          jstring model_path, jint backend,
                                          jint threads, jboolean allow_fp16) {
+  g_detail[0] = '\0';
+  if (model_path == nullptr) {
+    snprintf(g_detail, sizeof(g_detail), "model_path jstring es NULL");
+    LOGE("%s", g_detail);
+    return -4;
+  }
   const char* path = env->GetStringUTFChars(model_path, nullptr);
-  if (path == nullptr) return 0;
+  if (path == nullptr) {
+    snprintf(g_detail, sizeof(g_detail), "GetStringUTFChars devolvio NULL");
+    LOGE("%s", g_detail);
+    return -4;
+  }
 
   gore::i2v::EngineConfig cfg;
   cfg.model_path = path;
@@ -47,11 +67,15 @@ Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
   cfg.num_threads = threads;
   cfg.allow_fp16 = (allow_fp16 == JNI_TRUE);
 
+  snprintf(g_detail, sizeof(g_detail), "path=%s", path);
   env->ReleaseStringUTFChars(model_path, path);
 
   auto* handle = new NativeHandle(cfg);
   const auto err = handle->engine.Load();
   if (err != gore::i2v::EngineError::kOk) {
+    snprintf(g_detail, sizeof(g_detail), "Load err=%d: %s",
+             static_cast<int>(err), handle->engine.LastDetail().c_str());
+    LOGE("%s", g_detail);
     delete handle;
     // Códigos negativos para diagnóstico desde Kotlin:
     //   -1 = error de E/S o formato del .tflite
@@ -62,10 +86,19 @@ Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
   // pasos de difusión), reutilizados en los 16 frames.
   if (!handle->input_pool.Init(handle->engine.InputBytes(), 2) ||
       !handle->output_pool.Init(handle->engine.OutputBytes(), 2)) {
+    snprintf(g_detail, sizeof(g_detail), "TensorPool.Init falló (in=%zu out=%zu)",
+             handle->engine.InputBytes(), handle->engine.OutputBytes());
+    LOGE("%s", g_detail);
     delete handle;
     return -2;
   }
   return ToHandle(handle);
+}
+
+// String nativeLastError() — detalle del último fallo de nativeCreate.
+JNIEXPORT jstring JNICALL
+Java_com_gore_i2v_I2VEngine_nativeLastError(JNIEnv* env, jobject /*thiz*/) {
+  return env->NewStringUTF(g_detail);
 }
 
 // void nativeDestroy(long handle)
@@ -136,6 +169,8 @@ static const JNINativeMethod kCompanionMethods[] = {
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeCreate)},
     {"nativeDestroy", "(J)V",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeDestroy)},
+    {"nativeLastError", "()Ljava/lang/String;",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeLastError)},
 };
 
 static const JNINativeMethod kInstanceMethods[] = {
