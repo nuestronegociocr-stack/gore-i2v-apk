@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import org.json.JSONObject
 import java.io.File
 
 /**
@@ -142,16 +143,41 @@ class WorkService : Service() {
                 val bmp = BitmapFactory.decodeFile(input.absolutePath)
                     ?: throw IllegalStateException("No se encontró la imagen de entrada")
                 val mm = ModelManager(applicationContext)
-                val pipeline = Pipeline(
-                    mm.modelsDir,
-                    onProgress = { stage, frac ->
-                        WorkBus.genProgress(stage, frac)
-                        updateNotification("Generando: $stage — ${(frac * 100).toInt()}%", (frac * 100).toInt())
-                    },
-                    onStage = { st -> WorkBus.genStage(st) },
-                )
-                val result = pipeline.generate(bmp)
-                WorkBus.genDone(result)
+                // Latido cada 30 s: si la app muere en silencio (lmkd/OOM), el
+                // último latido muestra la trayectoria de RAM y la etapa exacta.
+                val currentStage = java.util.concurrent.atomic.AtomicReference("inicio")
+                val hb = Thread {
+                    try {
+                        while (true) {
+                            Thread.sleep(30_000)
+                            val rep = TelemetryReporter.get(applicationContext)
+                            val o = JSONObject()
+                            o.put("event_type", "gen_heartbeat")
+                            val d = JSONObject()
+                            d.put("stage", currentStage.get())
+                            d.put("ram_avail_mb", readMemAvailableMb())
+                            o.put("nnapi", d)
+                            rep.report(o)
+                        }
+                    } catch (_: InterruptedException) { }
+                }
+                hb.isDaemon = true
+                hb.start()
+                try {
+                    val pipeline = Pipeline(
+                        mm.modelsDir,
+                        onProgress = { stage, frac ->
+                            currentStage.set(stage)
+                            WorkBus.genProgress(stage, frac)
+                            updateNotification("Generando: $stage — ${(frac * 100).toInt()}%", (frac * 100).toInt())
+                        },
+                        onStage = { st -> WorkBus.genStage(st) },
+                    )
+                    val result = pipeline.generate(bmp)
+                    WorkBus.genDone(result)
+                } finally {
+                    hb.interrupt()
+                }
             } catch (t: Throwable) {
                 WorkBus.genError(t.message ?: t.javaClass.simpleName)
             } finally {
@@ -161,6 +187,14 @@ class WorkService : Service() {
                 stopSelf()
             }
         }.start()
+    }
+
+    private fun readMemAvailableMb(): Long {
+        return try {
+            File("/proc/meminfo").readLines()
+                .firstOrNull { it.startsWith("MemAvailable") }
+                ?.filter { it.isDigit() }?.toLongOrNull() ?: -1
+        } catch (t: Throwable) { -1 }
     }
 
     companion object {

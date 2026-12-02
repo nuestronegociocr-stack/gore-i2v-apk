@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <tensorflow/lite/c/c_api.h>
 #include <tensorflow/lite/c/c_api_types.h>
@@ -38,6 +39,9 @@ struct EngineConfig {
   bool allow_fp16 = false;                // INT8 es 52,5 % más rápido en este silicio
   int32_t thermal_pause_c = 43;           // Pausa de enfriamiento por encima de esta temp
   int32_t thermal_abort_c = 48;           // Aborto duro por encima de esta temp
+  // XNNPack solo es seguro con tensores ≤4D (el denoiser tiene 5D y su
+  // reshape revienta). Se adjunta solo si se pide explícitamente.
+  bool allow_xnnpack = false;
 };
 
 // Estadísticas de una invocación, para telemetría (Supabase).
@@ -88,6 +92,10 @@ class I2VEngine {
   Backend ActiveBackend() const { return active_backend_; }
   size_t InputBytes() const { return input_bytes_; }
   size_t OutputBytes() const { return output_bytes_; }
+  // Multi-entrada: el buffer de entrada plana de Kotlin es la concatenación
+  // de TODOS los tensores de entrada en orden (el denoiser tiene 3).
+  const std::vector<size_t>& InputTensorBytes() const { return in_bytes_; }
+  const std::vector<int>& InputTensorTypes() const { return in_types_; }
   EngineError LastError() const { return last_error_; }
   // Detalle legible del último fallo (para toast/telemetría vía JNI).
   const std::string& LastDetail() const { return last_detail_; }
@@ -110,6 +118,12 @@ class I2VEngine {
   Backend active_backend_ = Backend::kCpuXnnpack;
   EngineError last_error_ = EngineError::kOk;
   std::string last_detail_;
+  std::vector<size_t> in_bytes_;   // bytes por tensor de entrada (en orden)
+  std::vector<int> in_types_;      // TfLiteType por tensor de entrada
+  // XNNPack (opcional): se adjunta solo si cfg.allow_xnnpack (modelos 4D).
+  // void* para no depender del header del delegate en este archivo.
+  void* xnnpack_delegate_ = nullptr;
+  void (*xnnpack_delete_)(void*) = nullptr;
   size_t input_bytes_ = 0;
   size_t output_bytes_ = 0;
 };

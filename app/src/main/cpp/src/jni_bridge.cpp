@@ -6,8 +6,13 @@
 #include <jni.h>
 
 #include <android/log.h>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
+#include <signal.h>
+#include <string.h>
+#include <unistd.h>
+
 #include <unordered_map>
 
 #include "i2v_engine.h"
@@ -15,6 +20,7 @@
 
 #define LOG_TAG "GoreI2V"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace {
 
@@ -57,17 +63,45 @@ void ReleaseHandle(jlong id) {
 // nativeLastError para el toast + la telemetría).
 char g_detail[512] = "";
 
+// --- Manejador de crash nativo -------------------------------------------
+// Un SIGSEGV/SIGABRT nativo mata la app sin dejar evento de telemetría. El
+// handler escribe la evidencia con syscalls de solo-lectura/escritura y
+// termina; al siguiente arranque, Kotlin lo lee y lo sube como evento
+// 'native_crash'. Así ningún crash futuro vuelve a ser silencioso.
+char g_crash_path[512] = "";
+char g_crash_stage[128] = "";
+
+void CrashHandler(int sig, siginfo_t* info, void* /*uctx*/) {
+  char buf[640];
+  int n = snprintf(buf, sizeof(buf),
+                   "sig=%d si_code=%d si_addr=%p stage=%s detail=%s",
+                   sig, info != nullptr ? info->si_code : 0,
+                   info != nullptr ? info->si_addr : nullptr,
+                   g_crash_stage, g_detail);
+  if (n > 0 && g_crash_path[0] != '\0') {
+    int fd = open(g_crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+      ssize_t ignored = write(fd, buf, static_cast<size_t>(n));
+      (void)ignored;
+      close(fd);
+    }
+  }
+  _exit(128 + sig);
+}
+
 }  // namespace
 
 extern "C" {
 
-// long nativeCreate(String modelPath, int backend, int threads, boolean fp16)
+// long nativeCreate(String modelPath, int backend, int threads, boolean fp16,
+//                   boolean allowXnnpack)
 // Códigos: >0 = handle OK; -1 = E/S/formato; -2 = AllocateTensors/pools;
 //          -4 = jstring/UTF nulo (diagnóstico).
 JNIEXPORT jlong JNICALL
 Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
                                          jstring model_path, jint backend,
-                                         jint threads, jboolean allow_fp16) {
+                                         jint threads, jboolean allow_fp16,
+                                         jboolean allow_xnnpack) {
   g_detail[0] = '\0';
   if (model_path == nullptr) {
     snprintf(g_detail, sizeof(g_detail), "model_path jstring es NULL");
@@ -87,6 +121,7 @@ Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
                                : gore::i2v::Backend::kCpuXnnpack;
   cfg.num_threads = threads;
   cfg.allow_fp16 = (allow_fp16 == JNI_TRUE);
+  cfg.allow_xnnpack = (allow_xnnpack == JNI_TRUE);
 
   snprintf(g_detail, sizeof(g_detail), "path=%s", path);
   env->ReleaseStringUTFChars(model_path, path);
@@ -120,6 +155,50 @@ Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
 JNIEXPORT jstring JNICALL
 Java_com_gore_i2v_I2VEngine_nativeLastError(JNIEnv* env, jobject /*thiz*/) {
   return env->NewStringUTF(g_detail);
+}
+
+// void nativeInstallCrashLog(String path) — instala el handler de crash.
+JNIEXPORT void JNICALL Java_com_gore_i2v_I2VEngine_nativeInstallCrashLog(
+    JNIEnv* env, jobject, jstring path) {
+  const char* p = env->GetStringUTFChars(path, nullptr);
+  if (p == nullptr) return;
+  snprintf(g_crash_path, sizeof(g_crash_path), "%s", p);
+  env->ReleaseStringUTFChars(path, p);
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_sigaction = CrashHandler;
+  sa.sa_flags = SA_SIGINFO;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGSEGV, &sa, nullptr);
+  sigaction(SIGABRT, &sa, nullptr);
+  sigaction(SIGBUS, &sa, nullptr);
+  sigaction(SIGFPE, &sa, nullptr);
+  sigaction(SIGILL, &sa, nullptr);
+  LOGI("Crash handler instalado en %s", g_crash_path);
+}
+
+// void nativeSetCrashStage(String stage) — etapa actual para el reporte.
+JNIEXPORT void JNICALL Java_com_gore_i2v_I2VEngine_nativeSetCrashStage(
+    JNIEnv* env, jobject, jstring s) {
+  const char* p = env->GetStringUTFChars(s, nullptr);
+  if (p == nullptr) return;
+  snprintf(g_crash_stage, sizeof(g_crash_stage), "%s", p);
+  env->ReleaseStringUTFChars(s, p);
+}
+
+// String nativeTakeLastCrash() — lee y borra el log del último crash ("" si no hay).
+JNIEXPORT jstring JNICALL Java_com_gore_i2v_I2VEngine_nativeTakeLastCrash(
+    JNIEnv* env, jobject) {
+  if (g_crash_path[0] == '\0') return env->NewStringUTF("");
+  int fd = open(g_crash_path, O_RDONLY);
+  if (fd < 0) return env->NewStringUTF("");
+  char buf[640];
+  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return env->NewStringUTF("");
+  buf[n] = '\0';
+  unlink(g_crash_path);
+  return env->NewStringUTF(buf);
 }
 
 // void nativeDestroy(long handle)
@@ -186,12 +265,18 @@ JNIEXPORT jint JNICALL Java_com_gore_i2v_I2VEngine_nativeBackend(
 // RegisterNatives ancla las funciones por puntero y elimina además el
 // mangling de nombres (`I2VEngine_00024Companion_...`).
 static const JNINativeMethod kCompanionMethods[] = {
-    {"nativeCreate", "(Ljava/lang/String;IIZ)J",
+    {"nativeCreate", "(Ljava/lang/String;IIZZ)J",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeCreate)},
     {"nativeDestroy", "(J)V",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeDestroy)},
     {"nativeLastError", "()Ljava/lang/String;",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeLastError)},
+    {"nativeInstallCrashLog", "(Ljava/lang/String;)V",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeInstallCrashLog)},
+    {"nativeSetCrashStage", "(Ljava/lang/String;)V",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeSetCrashStage)},
+    {"nativeTakeLastCrash", "()Ljava/lang/String;",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeTakeLastCrash)},
 };
 
 static const JNINativeMethod kInstanceMethods[] = {

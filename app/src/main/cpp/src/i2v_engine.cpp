@@ -159,6 +159,45 @@ EngineError I2VEngine::Load() {
     }
   }
 
+  // 3b) XNNPack (opcional): acelera kernels 4D (VAE). Se adjunta SOLO si el
+  //     modelo se marcó como seguro (los tensores 5D del denoiser revientan el
+  //     reshape de XNNPack). Símbolos por dlsym desde libLiteRt.so; el ABI del
+  //     struct de opciones lo determinamos del propio binario: struct opaco de
+  //     64 bytes devuelto por valor (sret). No tocamos ningún campo: usamos
+  //     los valores por defecto que pone la librería.
+  struct XnnOptsOpaque { unsigned char bytes[64]; };
+  if (cfg_.allow_xnnpack) {
+    using OptsDefaultFn = XnnOptsOpaque (*)();
+    using XnnCreateFn = TfLiteDelegate* (*)(const XnnOptsOpaque*);
+    using OptsAddFn = void (*)(TfLiteInterpreterOptions*, TfLiteDelegate*);
+    using XnnDeleteFn = void (*)(TfLiteDelegate*);
+    void* self = dlopen("libLiteRt.so", RTLD_NOW | RTLD_NOLOAD);
+    if (self == nullptr) self = dlopen("libLiteRt.so", RTLD_NOW);
+    auto opts_default = self ? reinterpret_cast<OptsDefaultFn>(
+                                   dlsym(self, "TfLiteXNNPackDelegateOptionsDefault"))
+                             : nullptr;
+    auto xnn_create = self ? reinterpret_cast<XnnCreateFn>(
+                                 dlsym(self, "TfLiteXNNPackDelegateCreate"))
+                           : nullptr;
+    auto opts_add = self ? reinterpret_cast<OptsAddFn>(
+                               dlsym(self, "TfLiteInterpreterOptionsAddDelegate"))
+                         : nullptr;
+    auto xnn_delete = self ? reinterpret_cast<XnnDeleteFn>(
+                                 dlsym(self, "TfLiteXNNPackDelegateDelete"))
+                           : nullptr;
+    if (opts_default && xnn_create && opts_add) {
+      XnnOptsOpaque xopts = opts_default();
+      xnnpack_delegate_ = xnn_create(&xopts);
+      if (xnnpack_delegate_ != nullptr) {
+        opts_add(options, reinterpret_cast<TfLiteDelegate*>(xnnpack_delegate_));
+        xnnpack_delete_ = reinterpret_cast<void (*)(void*)>(xnn_delete);
+        LOGI("XNNPack adjuntado (modelo 4D)");
+      }
+    } else {
+      LOGI("XNNPack no disponible en libLiteRt.so — kernels planos.");
+    }
+  }
+
   interpreter_ = TfLiteInterpreterCreate(model_, options);
   TfLiteInterpreterOptionsDelete(options);
   if (interpreter_ == nullptr) {
@@ -195,10 +234,23 @@ EngineError I2VEngine::Load() {
   }
 
   // 4) Tamaños de E/S del grafo (para dimensionar el TensorPool).
-  const TfLiteTensor* input = TfLiteInterpreterGetInputTensor(interpreter_, 0);
-  const TfLiteTensor* output = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
-  if (input != nullptr) input_bytes_ = TfLiteTensorByteSize(input);
-  if (output != nullptr) output_bytes_ = TfLiteTensorByteSize(output);
+  //    Multi-entrada: el denoiser tiene (latente, timestep i64, ehs) — se
+  //    registra cada tensor en orden para copiar el buffer plano de Kotlin.
+  input_bytes_ = 0;
+  output_bytes_ = 0;
+  in_bytes_.clear();
+  in_types_.clear();
+  for (int i = 0; i < TfLiteInterpreterGetInputTensorCount(interpreter_); ++i) {
+    const TfLiteTensor* t = TfLiteInterpreterGetInputTensor(interpreter_, i);
+    if (t == nullptr) continue;
+    in_bytes_.push_back(TfLiteTensorByteSize(t));
+    in_types_.push_back(static_cast<int>(TfLiteTensorType(t)));
+    input_bytes_ += TfLiteTensorByteSize(t);
+  }
+  for (int i = 0; i < TfLiteInterpreterGetOutputTensorCount(interpreter_); ++i) {
+    const TfLiteTensor* t = TfLiteInterpreterGetOutputTensor(interpreter_, i);
+    if (t != nullptr) output_bytes_ += TfLiteTensorByteSize(t);
+  }
 
   LOGI("Motor cargado: backend=%s, in=%zu B, out=%zu B",
        active_backend_ == Backend::kNeuronNnapi ? "NPU(NNAPI)" : "CPU(XNNPACK)",
@@ -216,11 +268,19 @@ void I2VEngine::Unload() {
     TfLiteInterpreterDelete(interpreter_);
     interpreter_ = nullptr;
   }
-  // El delegate lo libera el intérprete al destruirse; si nunca se creó el
-  // intérprete (fallo temprano), lo liberamos aquí.
+  // El delegate NNAPI lo libera el intérprete al destruirse; si nunca se creó
+  // el intérprete (fallo temprano), lo liberamos aquí.
   if (delegate_ != nullptr && interpreter_ == nullptr) {
     if (g_nnapi.Delete) g_nnapi.Delete(delegate_);
     delegate_ = nullptr;
+  }
+  // XNNPack lo creamos nosotros: lo liberamos siempre tras el intérprete.
+  if (xnnpack_delegate_ != nullptr) {
+    if (xnnpack_delete_ != nullptr) {
+      xnnpack_delete_(xnnpack_delegate_);
+    }
+    xnnpack_delegate_ = nullptr;
+    xnnpack_delete_ = nullptr;
   }
   if (model_ != nullptr) {
     TfLiteModelDelete(model_);
@@ -249,15 +309,32 @@ EngineError I2VEngine::Invoke(const float* input, float* output,
     return last_error_;
   }
 
-  // Copia de entrada al tensor del intérprete. Los buffers del TensorPool ya
-  // están alineados a 64 B, así que memcpy corre con SVE2 a ~33 GB/s.
-  TfLiteTensor* in_tensor = TfLiteInterpreterGetInputTensor(interpreter_, 0);
-  const TfLiteTensor* out_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
-  if (in_tensor == nullptr || out_tensor == nullptr) {
+  // Copia de entrada multi-tensor: el buffer plano de Kotlin concatena todos
+  // los tensores de entrada como floats en orden; los tensores i64 (timestep
+  // del denoiser) se convierten elemento a elemento.
+  const int n_in = TfLiteInterpreterGetInputTensorCount(interpreter_);
+  if (static_cast<size_t>(n_in) != in_bytes_.size()) {
     last_error_ = EngineError::kInvokeError;
     return last_error_;
   }
-  std::memcpy(TfLiteTensorData(in_tensor), input, input_bytes_);
+  const float* src = input;
+  for (int i = 0; i < n_in; ++i) {
+    TfLiteTensor* t = TfLiteInterpreterGetInputTensor(interpreter_, i);
+    if (t == nullptr) {
+      last_error_ = EngineError::kInvokeError;
+      return last_error_;
+    }
+    void* dst = TfLiteTensorData(t);
+    if (in_types_[i] == kTfLiteInt64) {
+      int64_t* d = static_cast<int64_t*>(dst);
+      const size_t count = in_bytes_[i] / sizeof(int64_t);
+      for (size_t k = 0; k < count; ++k) d[k] = static_cast<int64_t>(src[k]);
+      src += count;
+    } else {
+      std::memcpy(dst, src, in_bytes_[i]);
+      src += in_bytes_[i] / sizeof(float);
+    }
+  }
 
   const auto t0 = std::chrono::steady_clock::now();
   const TfLiteStatus status = TfLiteInterpreterInvoke(interpreter_);
@@ -277,7 +354,16 @@ EngineError I2VEngine::Invoke(const float* input, float* output,
     stats->peak_temp_c = ReadThermalC();
   }
 
-  std::memcpy(output, TfLiteTensorData(out_tensor), output_bytes_);
+  {
+    float* odst = output;
+    for (int i = 0; i < TfLiteInterpreterGetOutputTensorCount(interpreter_); ++i) {
+      const TfLiteTensor* t = TfLiteInterpreterGetOutputTensor(interpreter_, i);
+      if (t == nullptr) continue;
+      const size_t nb = TfLiteTensorByteSize(t);
+      std::memcpy(odst, TfLiteTensorData(t), nb);
+      odst += nb / sizeof(float);
+    }
+  }
 
   // Verificación numérica: un NaN/Inf en la salida indica inestabilidad
   // (típica de FP16 en softmax de atención). El llamador reintenta en FP32.

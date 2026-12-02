@@ -92,8 +92,12 @@ class Pipeline(
 
         // --- Etapa 1: VAE Encoder (imagen 512×512 → latente z₀) ---
         onProgress("vae-encode", 0.05f)
+        I2VEngine.setCrashStage("vae_encoder")
         val tEnc = System.currentTimeMillis()
-        val vaeEnc = I2VEngine.create(File(modelsDir, "vae_encoder.tflite").absolutePath)
+        val vaeEnc = I2VEngine.create(
+            File(modelsDir, "vae_encoder.tflite").absolutePath,
+            allowXnnpack = true,  // grafo 4D: XNNPack lo acelera ~10×
+        )
             ?: run { mark("vae_encoder", tEnc, 0, 0, "", false, "load"); error("No se pudo cargar vae_encoder.tflite — ${I2VEngine.lastError ?: "?"}") }
         val encBackend = vaeEnc.backend.name
         val latent0 = FloatArray(LATENT_FRAME)
@@ -117,17 +121,31 @@ class Pipeline(
 
         // --- Etapa 2: Denoiser destilado (2 pasos sobre el latente video) ---
         onProgress("denoise", 0.20f)
+        I2VEngine.setCrashStage("load_denoiser")
         val tDnLoad = System.currentTimeMillis()
-        val denoiser = I2VEngine.create(File(modelsDir, "denoiser_2step.tflite").absolutePath)
+        val denoiser = I2VEngine.create(
+            File(modelsDir, "denoiser_2step.tflite").absolutePath,
+            allowXnnpack = false,  // tensores 5D: XNNPack revienta aquí
+        )
             ?: run { mark("load_denoiser", tDnLoad, 0, 0, "", false, "load"); error("No se pudo cargar denoiser_2step.tflite — ${I2VEngine.lastError ?: "?"}") }
         mark("load_denoiser", tDnLoad, 0, 0, denoiser.backend.name, true, "carga/mmap del modelo de 2.3 GB")
         var backend = denoiser.backend
         repeat(DENOISE_STEPS) { step ->
             val tStep = System.currentTimeMillis()
+            I2VEngine.setCrashStage("denoiser_step${step + 1}")
             var stepUs = 0L
             var stepTemp = 0L
             val out = FloatArray(LATENT_VIDEO)
-            denoiser.invoke(z, out)
+            // Entrada multi-tensor del denoiser: [latente | timestep | ehs].
+            //   · timestep (1,) i64 — convención AnimateDiff-Lightning 2 pasos:
+            //     999 (ruido pleno) → 499 (mitad). El motor lo convierte a i64.
+            //   · ehs (1,77,768) embeddings de texto: CERO = condición neutra
+            //     hasta Fase C (CLIP + prompt).
+            val tVal = (if (step == 0) 999 else 499).toFloat()
+            val dnIn = FloatArray(LATENT_VIDEO + 1 + DENOISE_EHS)
+            System.arraycopy(z, 0, dnIn, 0, LATENT_VIDEO)
+            dnIn[LATENT_VIDEO] = tVal
+            denoiser.invoke(dnIn, out)
                 .onSuccess {
                     throttled = throttled || it.throttled
                     peakTempC = max(peakTempC, it.peakTempC)
@@ -143,8 +161,9 @@ class Pipeline(
                         File(modelsDir, "denoiser_2step.tflite").absolutePath,
                         backend = I2VEngine.Backend.CPU_XNNPACK,
                         allowFp16 = false,
+                        allowXnnpack = false,
                     ) ?: error("Fallback CPU no disponible")
-                    val st = cpu.invoke(z, out).getOrElse { e -> error("Denoiser FP32: ${e.message}") }
+                    val st = cpu.invoke(dnIn, out).getOrElse { e -> error("Denoiser FP32: ${e.message}") }
                     peakTempC = max(peakTempC, st.peakTempC)
                     invokeUsTotal += st.invokeUs
                     stepUs = st.invokeUs
@@ -161,8 +180,12 @@ class Pipeline(
 
         // --- Etapa 3: VAE Decoder (latente → frames) + codificación H.264 ---
         onProgress("vae-decode", 0.55f)
+        I2VEngine.setCrashStage("vae_decoder")
         val tDec = System.currentTimeMillis()
-        val vaeDec = I2VEngine.create(File(modelsDir, "vae_decoder.tflite").absolutePath)
+        val vaeDec = I2VEngine.create(
+            File(modelsDir, "vae_decoder.tflite").absolutePath,
+            allowXnnpack = true,  // grafo 4D
+        )
             ?: run { mark("vae_decode_encode", tDec, 0, 0, "", false, "load"); error("No se pudo cargar vae_decoder.tflite — ${I2VEngine.lastError ?: "?"}") }
         val decBackend = vaeDec.backend.name
         val outFile = File(modelsDir, "gore_i2v_output.mp4")
@@ -263,6 +286,7 @@ class Pipeline(
         private const val FRAME_ELEMS = 3 * IMG_SIDE * IMG_SIDE    // 786_432
         private const val FPS = 8
         private const val DENOISE_STEPS = 2
+        private const val DENOISE_EHS = 77 * 768  // embeddings de texto (neutros)
         private const val SEED_Z = 20261130L
         private const val SIGMA_MAX = 0.35f
     }

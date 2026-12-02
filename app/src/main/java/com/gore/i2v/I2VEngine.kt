@@ -86,6 +86,7 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
             backend: Backend = Backend.NPU_NNAPI,
             threads: Int = 4,
             allowFp16: Boolean = false,
+            allowXnnpack: Boolean = false,
         ): I2VEngine? {
             // Cualquier Throwable (UnsatisfiedLinkError, error nativo del shim…)
             // se convierte en null: la app NUNCA debe crashear por un modelo.
@@ -95,6 +96,7 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
                     if (backend == Backend.NPU_NNAPI) 0 else 1,
                     threads,
                     allowFp16,
+                    allowXnnpack,
                 )
             } catch (t: Throwable) {
                 lastError = "JNI: ${t.message ?: t.javaClass.simpleName}"
@@ -127,8 +129,28 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
             }
         }
 
-        private external fun nativeCreate(modelPath: String, backend: Int, threads: Int, allowFp16: Boolean): Long
+        private external fun nativeCreate(modelPath: String, backend: Int, threads: Int, allowFp16: Boolean, allowXnnpack: Boolean): Long
         private external fun nativeDestroy(handle: Long)
         private external fun nativeLastError(): String
+        private external fun nativeInstallCrashLog(path: String)
+        private external fun nativeSetCrashStage(stage: String)
+        private external fun nativeTakeLastCrash(): String
+
+        /** Instala el capturador de crashes nativos (llamar al arrancar). */
+        fun installCrashLog(path: String) {
+            try { nativeInstallCrashLog(path) } catch (t: Throwable) {
+                Log.e("GoreI2V", "installCrashLog", t)
+            }
+        }
+
+        /** Marca la etapa actual: si el código nativo muere, queda en el reporte. */
+        fun setCrashStage(stage: String) {
+            try { nativeSetCrashStage(stage) } catch (t: Throwable) { /* diagnóstico */ }
+        }
+
+        /** Lee y borra el log del último crash nativo ("" si no hay). */
+        fun takeLastCrash(): String {
+            return try { nativeTakeLastCrash() } catch (t: Throwable) { "" }
+        }
     }
 }

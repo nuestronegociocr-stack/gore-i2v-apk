@@ -179,6 +179,20 @@ class MainActivity : AppCompatActivity() {
         updateTelemetryStatus()
         TelemetryReporter.get(this).report(TelemetryReporter.get(this).appStartEvent())
 
+        // Forenses nativos: si el código C++ murió en la sesión anterior, el
+        // log queda aquí y se sube como evento 'native_crash' (nunca más un
+        // crash silencioso).
+        I2VEngine.installCrashLog(File(filesDir, "native_crash.log").absolutePath)
+        val lastCrash = I2VEngine.takeLastCrash()
+        if (lastCrash.isNotBlank()) {
+            val rep = TelemetryReporter.get(this)
+            val o = rep.appStartEvent()
+            o.put("event_type", "native_crash")
+            (o.optJSONObject("nnapi") ?: JSONObject().also { o.put("nnapi", it) })
+                .put("crash_info", lastCrash)
+            rep.report(o)
+        }
+
         // Permiso de notificaciones (Android 13+): notificación del servicio.
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
