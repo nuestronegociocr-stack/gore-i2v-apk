@@ -40,9 +40,9 @@ import quant_math as qm  # noqa: E402
 _LV = tuple(qm.LATENT_VIDEO_SHAPE)  # (1, 4, F, 64, 64) — F = NUM_FRAMES
 
 CONTRACT = {
-    "vae_encoder.tflite": ([(1, 3, 512, 512)], (1, 4, 64, 64)),
+    "vae_encoder.tflite": ([tuple(qm.IMG_SHAPE)], tuple(qm.LATENT_FRAME_SHAPE)),
     "denoiser_2step.tflite": ([_LV], _LV),
-    "vae_decoder.tflite": ([(1, 4, 64, 64)], (1, 3, 512, 512)),
+    "vae_decoder.tflite": ([tuple(qm.LATENT_FRAME_SHAPE)], tuple(qm.FRAME_SHAPE)),
 }
 # Firma extendida del conversor real (UNetMotionModel ONNX: sample, timestep, ehs)
 DENOISER_EXT_INPUTS = [_LV, (1,), (1, 77, 768)]

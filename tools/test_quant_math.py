@@ -20,9 +20,9 @@ class TestTensorContract(unittest.TestCase):
         qm.validate_tensor_contract()  # no debe lanzar
 
     def test_elems(self):
-        self.assertEqual(qm.IMG_ELEMS, 786_432)
-        self.assertEqual(qm.LATENT_FRAME_ELEMS, 16_384)
-        self.assertEqual(qm.LATENT_VIDEO_ELEMS, 131_072)  # 8 frames × 16_384
+        self.assertEqual(qm.IMG_ELEMS, 196_608)          # 3×256×256
+        self.assertEqual(qm.LATENT_FRAME_ELEMS, 4_096)   # 4×32×32
+        self.assertEqual(qm.LATENT_VIDEO_ELEMS, 32_768)  # 8 frames × 4×32×32
 
     def test_latent_video_is_frames(self):
         self.assertEqual(qm.LATENT_VIDEO_ELEMS,
@@ -40,7 +40,7 @@ class TestOpsCounters(unittest.TestCase):
 
     def test_pipeline_gops(self):
         r = qm.pipeline_gops()
-        self.assertGreater(r["gops"], 30.0)  # 8 frames: ~38 GOPs estimados
+        self.assertGreater(r["gops"], 5.0)  # 256²×8f: ~9.5 GOPs estimados
         self.assertLess(r["gops"], 90.0)
         self.assertAlmostEqual(r["gops"], 2 * r["gmacs"], places=6)
 

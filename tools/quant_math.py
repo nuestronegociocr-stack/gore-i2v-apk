@@ -21,10 +21,13 @@ import numpy as np
 # ---------------------------------------------------------------------------
 # 1. Contrato tensorial (orden de tensores aplanados = row-major N,C,F,H,W)
 # ---------------------------------------------------------------------------
-IMG_SHAPE = (1, 3, 512, 512)          # VAE-Entrada: RGB en [-1, 1]
-LATENT_FRAME_SHAPE = (1, 4, 64, 64)   # latente por frame (VAE /8)
-LATENT_VIDEO_SHAPE = (1, 4, 8, 64, 64)  # latente video (C,F,H,W) — 8 frames: el denoiser de 16 necesita >4.3 GB de arena y el teléfono lo mata (lmkd)
-FRAME_SHAPE = (1, 3, 512, 512)        # VAE-Salida por frame
+IMG_SHAPE = (1, 3, 256, 256)          # VAE-Entrada: RGB en [-1, 1]
+LATENT_FRAME_SHAPE = (1, 4, 32, 32)   # latente por frame (VAE /8)
+LATENT_VIDEO_SHAPE = (1, 4, 8, 32, 32)  # latente video (C,F,H,W) — 8 frames × 32×32:
+#   la atención espacial materializa matrices (heads, tokens, tokens): a 512²
+#   cada bestia pesa 4.3 GB y el teléfono muere (lmkd) aunque sean 8 frames;
+#   a 256² pesan ~134 MB → arena ~0.7 GB y todo corre ~4× más rápido.
+FRAME_SHAPE = (1, 3, 256, 256)        # VAE-Salida por frame
 
 IMG_ELEMS = int(np.prod(IMG_SHAPE))             # 786_432
 LATENT_FRAME_ELEMS = int(np.prod(LATENT_FRAME_SHAPE))  # 16_384

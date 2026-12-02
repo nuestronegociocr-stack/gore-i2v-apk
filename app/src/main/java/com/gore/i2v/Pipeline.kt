@@ -128,13 +128,13 @@ class Pipeline(
             allowXnnpack = false,  // tensores 5D: XNNPack revienta aquí
         )
             ?: run { mark("load_denoiser", tDnLoad, 0, 0, "", false, "load"); error("No se pudo cargar denoiser_2step.tflite — ${I2VEngine.lastError ?: "?"}") }
-        // Contrato de frames: si quedó el modelo viejo de 16 frames, error claro.
+        // Contrato de formas: si quedó un modelo de otra geometría, error claro.
         val dims = denoiser.inputDims()
-        if (dims.size >= 3 && dims[2] > 0 && dims[2] != NUM_FRAMES) {
+        if (dims.size >= 4 && (dims[2] != NUM_FRAMES || dims[3] != 32)) {
             denoiser.close()
             mark("load_denoiser", tDnLoad, 0, 0, "", false, "modelo_desactualizado")
-            error("El denoiser instalado es de ${dims[2]} frames y la app usa " +
-                "$NUM_FRAMES — pulsa DESCARGAR MODELOS para actualizar los modelos.")
+            error("El denoiser instalado es de ${dims[2]}×${dims[3]}² y la app usa " +
+                "$NUM_FRAMES×32² — pulsa DESCARGAR MODELOS para actualizar los modelos.")
         }
         mark("load_denoiser", tDnLoad, 0, 0, denoiser.backend.name, true, "carga/mmap del modelo de 2.3 GB")
         var backend = denoiser.backend
@@ -255,7 +255,7 @@ class Pipeline(
 
     // --- Pre/post proceso (CPU, Cortex-A725) ---
 
-    /** Bitmap → tensor 1×3×512×512 en [-1, 1] (normalización SD). */
+    /** Bitmap → tensor 1×3×256×256 en [-1, 1] (normalización SD). */
     private fun preprocess(bmp: Bitmap): FloatArray {
         val scaled = Bitmap.createScaledBitmap(bmp, IMG_SIDE, IMG_SIDE, true)
         val out = FloatArray(FRAME_ELEMS)
@@ -287,10 +287,10 @@ class Pipeline(
     }
 
     companion object {
-        private const val IMG_SIDE = 512
+        private const val IMG_SIDE = 256
         private const val NUM_FRAMES = 8
-        private const val LATENT_FRAME = 4 * 64 * 64        // 16_384
-        private const val LATENT_VIDEO = 4 * NUM_FRAMES * 64 * 64  // 131_072
+        private const val LATENT_FRAME = 4 * 32 * 32        // 4_096
+        private const val LATENT_VIDEO = 4 * NUM_FRAMES * 32 * 32  // 32_768
         private const val FRAME_ELEMS = 3 * IMG_SIDE * IMG_SIDE    // 786_432
         private const val FPS = 8
         private const val DENOISE_STEPS = 2
