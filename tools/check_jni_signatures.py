@@ -23,9 +23,8 @@ PRIM = {"Int": "I", "Long": "J", "Float": "F", "Double": "D", "Boolean": "Z",
 
 
 def descriptor(params: str, ret: str) -> str:
-    def one(p: str) -> str:
-        p = p.strip()
-        t = p.split(":")[1].split("=")[0].strip()
+    def jtype(t: str) -> str:
+        t = t.strip()
         arr = 0
         while t.endswith("Array") and t not in ("String",):
             t = t[: -len("Array")]
@@ -33,8 +32,12 @@ def descriptor(params: str, ret: str) -> str:
         base = PRIM.get(t, f"L{t.replace('.', '/')};")
         return "[" * arr + base
 
+    def one(p: str) -> str:
+        p = p.strip()
+        return jtype(p.split(":")[1].split("=")[0])
+
     args = "".join(one(p) for p in params.split(",") if p.strip())
-    return f"({args}){PRIM.get(ret, f'L{ret.replace(chr(46), chr(47))};')}"
+    return f"({args}){jtype(ret)}"
 
 
 def kotlin_externals() -> dict:

@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -149,15 +150,19 @@ class WorkService : Service() {
                 val hb = Thread {
                     try {
                         while (true) {
-                            Thread.sleep(30_000)
-                            val rep = TelemetryReporter.get(applicationContext)
-                            val o = JSONObject()
-                            o.put("event_type", "gen_heartbeat")
-                            val d = JSONObject()
-                            d.put("stage", currentStage.get())
-                            d.put("ram_avail_mb", readMemAvailableMb())
-                            o.put("nnapi", d)
-                            rep.report(o)
+                            Thread.sleep(20_000)
+                            try {
+                                val rep = TelemetryReporter.get(applicationContext)
+                                val o = JSONObject()
+                                o.put("event_type", "gen_heartbeat")
+                                val d = JSONObject()
+                                d.put("stage", currentStage.get())
+                                d.put("ram_avail_mb", readMemAvailableMb())
+                                o.put("nnapi", d)
+                                rep.report(o)
+                            } catch (t: Throwable) {
+                                Log.w("GoreI2V", "heartbeat falló (se reintenta)", t)
+                            }
                         }
                     } catch (_: InterruptedException) { }
                 }
@@ -191,9 +196,10 @@ class WorkService : Service() {
 
     private fun readMemAvailableMb(): Long {
         return try {
-            File("/proc/meminfo").readLines()
+            val kb = File("/proc/meminfo").readLines()
                 .firstOrNull { it.startsWith("MemAvailable") }
-                ?.filter { it.isDigit() }?.toLongOrNull() ?: -1
+                ?.filter { it.isDigit() }?.toLongOrNull() ?: return -1
+            kb / 1024  // MemAvailable viene en kB
         } catch (t: Throwable) { -1 }
     }
 

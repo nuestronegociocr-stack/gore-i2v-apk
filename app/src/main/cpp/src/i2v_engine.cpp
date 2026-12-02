@@ -159,44 +159,12 @@ EngineError I2VEngine::Load() {
     }
   }
 
-  // 3b) XNNPack (opcional): acelera kernels 4D (VAE). Se adjunta SOLO si el
-  //     modelo se marcó como seguro (los tensores 5D del denoiser revientan el
-  //     reshape de XNNPack). Símbolos por dlsym desde libLiteRt.so; el ABI del
-  //     struct de opciones lo determinamos del propio binario: struct opaco de
-  //     64 bytes devuelto por valor (sret). No tocamos ningún campo: usamos
-  //     los valores por defecto que pone la librería.
-  struct XnnOptsOpaque { unsigned char bytes[64]; };
-  if (cfg_.allow_xnnpack) {
-    using OptsDefaultFn = XnnOptsOpaque (*)();
-    using XnnCreateFn = TfLiteDelegate* (*)(const XnnOptsOpaque*);
-    using OptsAddFn = void (*)(TfLiteInterpreterOptions*, TfLiteDelegate*);
-    using XnnDeleteFn = void (*)(TfLiteDelegate*);
-    void* self = dlopen("libLiteRt.so", RTLD_NOW | RTLD_NOLOAD);
-    if (self == nullptr) self = dlopen("libLiteRt.so", RTLD_NOW);
-    auto opts_default = self ? reinterpret_cast<OptsDefaultFn>(
-                                   dlsym(self, "TfLiteXNNPackDelegateOptionsDefault"))
-                             : nullptr;
-    auto xnn_create = self ? reinterpret_cast<XnnCreateFn>(
-                                 dlsym(self, "TfLiteXNNPackDelegateCreate"))
-                           : nullptr;
-    auto opts_add = self ? reinterpret_cast<OptsAddFn>(
-                               dlsym(self, "TfLiteInterpreterOptionsAddDelegate"))
-                         : nullptr;
-    auto xnn_delete = self ? reinterpret_cast<XnnDeleteFn>(
-                                 dlsym(self, "TfLiteXNNPackDelegateDelete"))
-                           : nullptr;
-    if (opts_default && xnn_create && opts_add) {
-      XnnOptsOpaque xopts = opts_default();
-      xnnpack_delegate_ = xnn_create(&xopts);
-      if (xnnpack_delegate_ != nullptr) {
-        opts_add(options, reinterpret_cast<TfLiteDelegate*>(xnnpack_delegate_));
-        xnnpack_delete_ = reinterpret_cast<void (*)(void*)>(xnn_delete);
-        LOGI("XNNPack adjuntado (modelo 4D)");
-      }
-    } else {
-      LOGI("XNNPack no disponible en libLiteRt.so — kernels planos.");
-    }
-  }
+  // 3b) XNNPack: DESHABILITADO a propósito. El delegate mostró una mejora
+  //     marginal en el VAE (73→65 s) y aparecieron muertes sospechosas en
+  //     fases donde sí había RAM. Hasta investigar (o llegar al NPU), el
+  //     motor corre con kernels planos: más lento, PERO VIVO. El flag
+  //     allow_xnnpack queda reservado para reactivarlo con evidencia.
+  (void)cfg_.allow_xnnpack;
 
   interpreter_ = TfLiteInterpreterCreate(model_, options);
   TfLiteInterpreterOptionsDelete(options);

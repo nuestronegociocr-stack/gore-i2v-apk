@@ -67,6 +67,10 @@ class I2VEngine private constructor(private var nativeHandle: Long) : AutoClosea
     // --- JNI (implementados en native/src/jni_bridge.cpp) ---
     private external fun nativeInvoke(handle: Long, input: FloatArray, output: FloatArray, stats: LongArray): Int
     private external fun nativeBackend(handle: Long): Int
+    private external fun nativeInputDims(handle: Long): IntArray
+
+    /** Dimensiones del primer tensor de entrada (vacío si no disponibles). */
+    fun inputDims(): IntArray = try { nativeInputDims(nativeHandle) } catch (t: Throwable) { IntArray(0) }
 
     companion object {
         init {

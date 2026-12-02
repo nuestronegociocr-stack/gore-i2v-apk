@@ -207,6 +207,30 @@ JNIEXPORT void JNICALL Java_com_gore_i2v_I2VEngine_nativeDestroy(
   ReleaseHandle(handle);
 }
 
+// int[] nativeInputDims(long handle) — dims del primer tensor de entrada
+// (para que Kotlin verifique que el modelo coincide con NUM_FRAMES).
+JNIEXPORT jintArray JNICALL Java_com_gore_i2v_I2VEngine_nativeInputDims(
+    JNIEnv* env, jobject, jlong handle) {
+  NativeHandle* h = FromHandle(handle);
+  const int kMax = 8;
+  jint dims[kMax];
+  jint n = 0;
+  if (h != nullptr) {
+    const TfLiteTensor* t = TfLiteInterpreterGetInputTensor(
+        h->engine.interpreter(), 0);
+    if (t != nullptr) {
+      n = TfLiteTensorNumDims(t);
+      if (n > kMax) n = kMax;
+      for (jint i = 0; i < n; ++i) {
+        dims[i] = static_cast<jint>(TfLiteTensorDim(t, i));
+      }
+    }
+  }
+  jintArray out = env->NewIntArray(n);
+  if (out != nullptr && n > 0) env->SetIntArrayRegion(out, 0, n, dims);
+  return out;
+}
+
 // int nativeInvoke(long handle, float[] input, float[] output, long[] stats)
 // stats[0]=invoke_us, stats[1]=peak_temp_c, stats[2]=flags(throttled|fallback)
 JNIEXPORT jint JNICALL Java_com_gore_i2v_I2VEngine_nativeInvoke(
@@ -284,6 +308,8 @@ static const JNINativeMethod kInstanceMethods[] = {
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeInvoke)},
     {"nativeBackend", "(J)I",
      reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeBackend)},
+    {"nativeInputDims", "(J)[I",
+     reinterpret_cast<void*>(Java_com_gore_i2v_I2VEngine_nativeInputDims)},
 };
 
 }  // extern "C"

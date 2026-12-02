@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
         "load_denoiser" to "Cargar denoiser (2.3 GB)",
         "denoiser_step1" to "Denoiser · paso 1 de 2",
         "denoiser_step2" to "Denoiser · paso 2 de 2",
-        "vae_decode_encode" to "VAE decode · 16 frames",
+        "vae_decode_encode" to "VAE decode · 8 frames",
     )
     private val stageRows = mutableListOf<Triple<TextView, TextView, ProgressBar>>()
 
@@ -501,7 +501,7 @@ class MainActivity : AppCompatActivity() {
         pickButton = styledButton("1 · ELEGIR IMAGEN", C.SURFACE2, C.TEXT).apply {
             setOnClickListener { pickImage.launch("image/*") }
         }
-        generateButton = styledButton("2 · GENERAR VIDEO (16 FRAMES)", C.ACCENT, C.BG).apply {
+        generateButton = styledButton("2 · GENERAR VIDEO (8 FRAMES)", C.ACCENT, C.BG).apply {
             isEnabled = false
             setOnClickListener { onGenerateClicked() }
         }

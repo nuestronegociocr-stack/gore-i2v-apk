@@ -96,6 +96,8 @@ class I2VEngine {
   // de TODOS los tensores de entrada en orden (el denoiser tiene 3).
   const std::vector<size_t>& InputTensorBytes() const { return in_bytes_; }
   const std::vector<int>& InputTensorTypes() const { return in_types_; }
+  // Acceso al intérprete (para consultar dims desde el puente JNI).
+  TfLiteInterpreter* interpreter() const { return interpreter_; }
   EngineError LastError() const { return last_error_; }
   // Detalle legible del último fallo (para toast/telemetría vía JNI).
   const std::string& LastDetail() const { return last_detail_; }
