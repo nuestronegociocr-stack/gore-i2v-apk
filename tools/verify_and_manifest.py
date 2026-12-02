@@ -32,14 +32,21 @@ import time
 
 import numpy as np
 
+# El contrato del denoiser se DERIVA de quant_math (fuente única de verdad):
+# si cambia NUM_FRAMES/LATENT_VIDEO_SHAPE, este verificador cambia solo.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import quant_math as qm  # noqa: E402
+
+_LV = tuple(qm.LATENT_VIDEO_SHAPE)  # (1, 4, F, 64, 64) — F = NUM_FRAMES
+
 CONTRACT = {
     "vae_encoder.tflite": ([(1, 3, 512, 512)], (1, 4, 64, 64)),
-    "denoiser_2step.tflite": ([(1, 4, 16, 64, 64)], (1, 4, 16, 64, 64)),
+    "denoiser_2step.tflite": ([_LV], _LV),
     "vae_decoder.tflite": ([(1, 4, 64, 64)], (1, 3, 512, 512)),
 }
 # Firma extendida del conversor real (UNetMotionModel ONNX: sample, timestep, ehs)
-DENOISER_EXT_INPUTS = [(1, 4, 16, 64, 64), (1,), (1, 77, 768)]
-DENOISER_EXT_OUTPUT = (1, 4, 16, 64, 64)
+DENOISER_EXT_INPUTS = [_LV, (1,), (1, 77, 768)]
+DENOISER_EXT_OUTPUT = _LV
 
 EXPECTED = ["vae_encoder.tflite", "denoiser_2step.tflite", "vae_decoder.tflite"]
 
