@@ -7,6 +7,8 @@
 
 #include <android/log.h>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 
 #include "i2v_engine.h"
 #include "tensor_pool.h"
@@ -24,12 +26,31 @@ struct NativeHandle {
   explicit NativeHandle(const gore::i2v::EngineConfig& cfg) : engine(cfg) {}
 };
 
-jlong ToHandle(NativeHandle* h) {
-  return reinterpret_cast<jlong>(h);
+// Handles = IDs pequeños y positivos en una tabla. NUNCA se pasa un puntero
+// como jlong: en dispositivos con punteros etiquetados (PR_TAGGED_ADDR_ENABLE
+// + PAC/MTE, como este Xiaomi MT6899) el byte alto del puntero lleva una
+// etiqueta de seguridad y el valor se lee NEGATIVO como jlong — Kotlin
+// rechazaba el handle aunque el motor hubiera cargado el modelo perfecto.
+std::mutex g_handles_mutex;
+std::unordered_map<jlong, std::unique_ptr<NativeHandle>> g_handles;
+jlong g_next_id = 1;
+
+jlong ToHandle(std::unique_ptr<NativeHandle> h) {
+  std::lock_guard<std::mutex> lock(g_handles_mutex);
+  const jlong id = g_next_id++;
+  g_handles.emplace(id, std::move(h));
+  return id;
 }
 
-NativeHandle* FromHandle(jlong h) {
-  return reinterpret_cast<NativeHandle*>(h);
+NativeHandle* FromHandle(jlong id) {
+  std::lock_guard<std::mutex> lock(g_handles_mutex);
+  auto it = g_handles.find(id);
+  return it == g_handles.end() ? nullptr : it->second.get();
+}
+
+void ReleaseHandle(jlong id) {
+  std::lock_guard<std::mutex> lock(g_handles_mutex);
+  g_handles.erase(id);
 }
 
 // Detalle legible del último fallo de nativeCreate (lo consume Kotlin vía
@@ -92,7 +113,7 @@ Java_com_gore_i2v_I2VEngine_nativeCreate(JNIEnv* env, jobject thiz,
     delete handle;
     return -2;
   }
-  return ToHandle(handle);
+  return ToHandle(std::unique_ptr<NativeHandle>(handle));
 }
 
 // String nativeLastError() — detalle del último fallo de nativeCreate.
@@ -104,7 +125,7 @@ Java_com_gore_i2v_I2VEngine_nativeLastError(JNIEnv* env, jobject /*thiz*/) {
 // void nativeDestroy(long handle)
 JNIEXPORT void JNICALL Java_com_gore_i2v_I2VEngine_nativeDestroy(
     JNIEnv*, jobject, jlong handle) {
-  delete FromHandle(handle);
+  ReleaseHandle(handle);
 }
 
 // int nativeInvoke(long handle, float[] input, float[] output, long[] stats)
