@@ -23,7 +23,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 IMG_SHAPE = (1, 3, 512, 512)          # VAE-Entrada: RGB en [-1, 1]
 LATENT_FRAME_SHAPE = (1, 4, 64, 64)   # latente por frame (VAE /8)
-LATENT_VIDEO_SHAPE = (1, 4, 16, 64, 64)  # latente video (C,F,H,W)
+LATENT_VIDEO_SHAPE = (1, 4, 8, 64, 64)  # latente video (C,F,H,W) — 8 frames: el denoiser de 16 necesita >4.3 GB de arena y el teléfono lo mata (lmkd)
 FRAME_SHAPE = (1, 3, 512, 512)        # VAE-Salida por frame
 
 IMG_ELEMS = int(np.prod(IMG_SHAPE))             # 786_432
@@ -31,7 +31,7 @@ LATENT_FRAME_ELEMS = int(np.prod(LATENT_FRAME_SHAPE))  # 16_384
 LATENT_VIDEO_ELEMS = int(np.prod(LATENT_VIDEO_SHAPE))  # 262_144
 FRAME_ELEMS = int(np.prod(FRAME_SHAPE))         # 786_432
 
-NUM_FRAMES = 16
+NUM_FRAMES = 8
 FPS = 8
 VAE_FACTOR = 8
 SEED_Z = 20261130          # semilla determinista del ruido temporal
